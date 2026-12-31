@@ -2,6 +2,7 @@ package manager
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"sync"
@@ -309,33 +310,41 @@ func (m *Manager) getIMSIStrictLive(ctx context.Context) (string, error) {
 		return m.getIMSIStrictHook(ctx)
 	}
 
-	return readIMSIUIMFirst(
+	// UIM reads EF_IMSI directly. DMS is the fallback.
+	imsi, err := readSIMIdentityWithFallback(ctx,
 		func() (string, error) {
-			return withUIMRecoveryValue(m, "GetIMSI.UIM", func(uim *qmi.UIMService) (string, error) {
+			return withUIMRecoveryContextValue(m, ctx, "GetIMSI.UIM", func(uim *qmi.UIMService) (string, error) {
 				return uim.GetIMSI(ctx)
 			})
 		},
 		func() (string, error) {
-			return withDMSRecoveryValue(m, "GetIMSI.DMS", func(dms *qmi.DMSService) (string, error) {
+			return withDMSRecoveryContextValue(m, ctx, "GetIMSI.DMS", func(dms *qmi.DMSService) (string, error) {
 				return dms.GetIMSI(ctx)
 			})
 		},
 	)
+	if err != nil {
+		return "", fmt.Errorf("UIM/DMS 无法获取 IMSI: %w", err)
+	}
+	return imsi, nil
 }
 
-// readIMSIUIMFirst 实现 IMSI 的读取顺序：UIM ReadTransparent 直读 EF_IMSI(3F00/7FFF/6F07) 优先，
-// DMS 只作兜底。
-//
-func readIMSIUIMFirst(readUIM, readDMS func() (string, error)) (string, error) {
-	imsi, uimErr := readUIM()
-	if uimErr == nil && imsi != "" {
-		return imsi, nil
+func readSIMIdentityWithFallback(ctx context.Context, readPrimary, readFallback func() (string, error)) (string, error) {
+	identity, primaryErr := readPrimary()
+	if primaryErr == nil && identity != "" {
+		return identity, nil
 	}
-	imsi, dmsErr := readDMS()
-	if dmsErr == nil && imsi != "" {
-		return imsi, nil
+	if err := serviceRequestErr(ctx); err != nil {
+		return "", errors.Join(primaryErr, err)
 	}
-	return "", fmt.Errorf("UIM & DMS 双通道均无法获取 IMSI (UIM error: %v, DMS error: %v)", uimErr, dmsErr)
+	identity, fallbackErr := readFallback()
+	if fallbackErr == nil && identity != "" {
+		return identity, nil
+	}
+	if err := errors.Join(primaryErr, fallbackErr); err != nil {
+		return "", err
+	}
+	return "", errors.New("SIM identity is empty")
 }
 
 // GetICCID 获取 SIM 卡 ICCID
@@ -355,22 +364,22 @@ func (m *Manager) getICCIDStrictLive(ctx context.Context) (string, error) {
 		return m.getICCIDStrictHook(ctx)
 	}
 
-	var lastErr error
-	iccid, err := withDMSRecoveryValue(m, "GetICCID.DMS", func(dms *qmi.DMSService) (string, error) {
-		return dms.GetICCID(ctx)
-	})
-	if err == nil && iccid != "" {
-		return iccid, nil
+	iccid, err := readSIMIdentityWithFallback(ctx,
+		func() (string, error) {
+			return withDMSRecoveryContextValue(m, ctx, "GetICCID.DMS", func(dms *qmi.DMSService) (string, error) {
+				return dms.GetICCID(ctx)
+			})
+		},
+		func() (string, error) {
+			return withUIMRecoveryContextValue(m, ctx, "GetICCID", func(uim *qmi.UIMService) (string, error) {
+				return uim.GetICCID(ctx)
+			})
+		},
+	)
+	if err != nil {
+		return "", fmt.Errorf("DMS/UIM 无法获取 ICCID: %w", err)
 	}
-	lastErr = err
-
-	iccid, err = withUIMRecoveryValue(m, "GetICCID", func(uim *qmi.UIMService) (string, error) {
-		return uim.GetICCID(ctx)
-	})
-	if err == nil && iccid != "" {
-		return iccid, nil
-	}
-	return "", fmt.Errorf("DMS & UIM 双通道均无法获取 ICCID (UIM error: %v, DMS lastError: %v)", err, lastErr)
+	return iccid, nil
 }
 
 // UIMGetSlotStatus 获取物理/逻辑卡槽状态
@@ -791,7 +800,7 @@ func (m *Manager) NASRegisterIndications(ctx context.Context, cfg qmi.NASIndicat
 
 // GetOperatingMode 获取设备当前操作模式
 func (m *Manager) GetOperatingMode(ctx context.Context) (qmi.OperatingMode, error) {
-	return withDMSRecoveryValue(m, "GetOperatingMode", func(dms *qmi.DMSService) (qmi.OperatingMode, error) {
+	return withDMSRecoveryContextValue(m, ctx, "GetOperatingMode", func(dms *qmi.DMSService) (qmi.OperatingMode, error) {
 		return dms.GetOperatingMode(ctx)
 	})
 }

@@ -1,6 +1,8 @@
 package manager
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -15,11 +17,18 @@ func (m *Manager) withUIMRecovery(op string, fn func(uim *qmi.UIMService) error)
 }
 
 func withUIMRecoveryValue[T any](m *Manager, op string, fn func(uim *qmi.UIMService) (T, error)) (T, error) {
+	return withUIMRecoveryContextValue(m, context.Background(), op, fn)
+}
+
+func withUIMRecoveryContextValue[T any](m *Manager, ctx context.Context, op string, fn func(uim *qmi.UIMService) (T, error)) (T, error) {
 	var zero T
+	if err := serviceRequestErr(ctx); err != nil {
+		return zero, err
+	}
 
 	uim, err := m.ensureUIMService()
 	if err != nil {
-		if m.shouldRecoverUIMError(op, err) {
+		if m.shouldRecoverUIMError(ctx, op, err) {
 			m.triggerCoreRecoveryFromService("UIM", op, "initial", err)
 		}
 		return zero, err
@@ -30,7 +39,7 @@ func withUIMRecoveryValue[T any](m *Manager, op string, fn func(uim *qmi.UIMServ
 		m.noteServiceOperationSuccess("UIM", op)
 		return result, nil
 	}
-	if !m.shouldRecoverUIMError(op, err) {
+	if !m.shouldRecoverUIMError(ctx, op, err) {
 		return result, err
 	}
 
@@ -41,17 +50,22 @@ func withUIMRecoveryValue[T any](m *Manager, op string, fn func(uim *qmi.UIMServ
 	m.uimRecoveryMu.Unlock()
 	if rebindErr != nil {
 		m.logServiceRecovery("UIM", op, "rebind", rebindErr, "UIM service rebind failed")
-		m.triggerCoreRecoveryFromService("UIM", op, "rebind", rebindErr)
+		if !isCallerManagedServiceTimeout(ctx, rebindErr) {
+			m.triggerCoreRecoveryFromService("UIM", op, "rebind", rebindErr)
+		}
 		return zero, fmt.Errorf("%s: UIM rebind failed: %w (initial=%v)", op, rebindErr, err)
 	}
 
+	if ctxErr := serviceRequestErr(ctx); ctxErr != nil {
+		return zero, errors.Join(err, ctxErr)
+	}
 	retryResult, retryErr := fn(uim)
 	if retryErr == nil {
 		m.noteServiceOperationSuccess("UIM", op)
 		m.log.WithField("service_name", "UIM").WithField("op", op).WithField("phase", "retry").Info("UIM operation recovered after rebind")
 		return retryResult, nil
 	}
-	if m.shouldRecoverUIMError(op, retryErr) {
+	if m.shouldRecoverUIMError(ctx, op, retryErr) {
 		m.logServiceRecovery("UIM", op, "retry", retryErr, "UIM operation still failing after rebind")
 		m.triggerCoreRecoveryFromService("UIM", op, "retry", retryErr)
 	}
@@ -157,8 +171,8 @@ func (m *Manager) rebindUIMService(reason string) (*qmi.UIMService, error) {
 	return allocated, nil
 }
 
-func (m *Manager) shouldRecoverUIMError(op string, err error) bool {
-	return m.shouldRecoverServiceOperationError("UIM", op, err, "uim service not available")
+func (m *Manager) shouldRecoverUIMError(ctx context.Context, op string, err error) bool {
+	return !isCallerManagedServiceTimeout(ctx, err) && m.shouldRecoverServiceOperationError("UIM", op, err, "uim service not available")
 }
 
 func (m *Manager) triggerCoreRecoveryFromUIM(op string, phase string, cause error) {

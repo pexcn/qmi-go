@@ -318,21 +318,21 @@ func TestGetIMSIFollowsUIMFirstOrder(t *testing.T) {
 	}
 }
 
-func TestReadIMSIUIMFirstSkipsDMSWhenUIMSucceeds(t *testing.T) {
+func TestReadSIMIdentitySkipsFallbackWhenPrimarySucceeds(t *testing.T) {
 	dmsCalls := 0
-	imsi, err := readIMSIUIMFirst(
+	imsi, err := readSIMIdentityWithFallback(context.Background(),
 		func() (string, error) { return "515660000000001", nil },
 		func() (string, error) { dmsCalls++; return "204040000000001", nil },
 	)
 	if err != nil || imsi != "515660000000001" {
-		t.Fatalf("readIMSIUIMFirst() = %q, %v; want the UIM value", imsi, err)
+		t.Fatalf("readSIMIdentityWithFallback() = %q, %v; want the UIM value", imsi, err)
 	}
 	if dmsCalls != 0 {
 		t.Fatalf("DMS consulted %d times although UIM succeeded", dmsCalls)
 	}
 }
 
-func TestReadIMSIUIMFirstFallsBackToDMSOnlyWhenUIMFails(t *testing.T) {
+func TestReadSIMIdentityFallsBackWhenPrimaryFails(t *testing.T) {
 	tests := []struct {
 		name   string
 		uimVal string
@@ -343,22 +343,37 @@ func TestReadIMSIUIMFirstFallsBackToDMSOnlyWhenUIMFails(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			imsi, err := readIMSIUIMFirst(
+			imsi, err := readSIMIdentityWithFallback(context.Background(),
 				func() (string, error) { return tt.uimVal, tt.uimErr },
 				func() (string, error) { return "204040000000001", nil },
 			)
 			if err != nil || imsi != "204040000000001" {
-				t.Fatalf("readIMSIUIMFirst() = %q, %v; want DMS fallback value", imsi, err)
+				t.Fatalf("readSIMIdentityWithFallback() = %q, %v; want DMS fallback value", imsi, err)
 			}
 		})
 	}
 
-	_, err := readIMSIUIMFirst(
+	_, err := readSIMIdentityWithFallback(context.Background(),
 		func() (string, error) { return "", errors.New("uim fail") },
 		func() (string, error) { return "", errors.New("dms NotSupported") },
 	)
 	if err == nil || !strings.Contains(err.Error(), "uim fail") || !strings.Contains(err.Error(), "dms NotSupported") {
 		t.Fatalf("both-fail err=%v, want both channel errors", err)
+	}
+}
+
+func TestReadSIMIdentitySkipsFallbackWhenContextEnds(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := readSIMIdentityWithFallback(ctx, func() (string, error) {
+		cancel()
+		return "", context.DeadlineExceeded
+	}, func() (string, error) {
+		t.Fatal("fallback called after context ended")
+		return "", nil
+	})
+	if !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, context.Canceled) {
+		t.Fatalf("error = %v, want both the primary timeout and context cancellation", err)
 	}
 }
 

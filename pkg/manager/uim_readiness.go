@@ -250,7 +250,7 @@ func (m *Manager) getUIMReadiness(ctx context.Context) (UIMReadiness, error) {
 	}
 	var details *qmi.CardStatusDetails
 	status := qmi.SIMNotReady
-	cardStatus, cardErr := withUIMRecoveryValue(m, "GetUIMReadiness.GetCardStatusDetails", func(uim *qmi.UIMService) (cardStatusResult, error) {
+	cardStatus, cardErr := withUIMRecoveryContextValue(m, ctx, "GetUIMReadiness.GetCardStatusDetails", func(uim *qmi.UIMService) (cardStatusResult, error) {
 		details, status, err := uim.GetCardStatusDetails(ctx)
 		return cardStatusResult{details: details, status: status}, err
 	})
@@ -262,18 +262,18 @@ func (m *Manager) getUIMReadiness(ctx context.Context) (UIMReadiness, error) {
 	var slotInfo *qmi.UIMSlotStatus
 	var slotErr error
 	if cardErr == nil {
-		slotInfo, slotErr = withUIMRecoveryValue(m, "GetUIMReadiness.GetSlotStatus", func(uim *qmi.UIMService) (*qmi.UIMSlotStatus, error) {
+		slotInfo, slotErr = withUIMRecoveryContextValue(m, ctx, "GetUIMReadiness.GetSlotStatus", func(uim *qmi.UIMService) (*qmi.UIMSlotStatus, error) {
 			return uim.GetSlotStatus(ctx)
 		})
 	}
 
 	ids, _ := m.GetCachedIdentities()
-	if cardErr == nil && strings.TrimSpace(ids.ICCID) == "" {
+	if cardErr == nil && ctx.Err() == nil && strings.TrimSpace(ids.ICCID) == "" {
 		if iccid, err := m.getICCIDStrictLive(ctx); err == nil {
 			ids.ICCID = iccid
 		}
 	}
-	if cardErr == nil && strings.TrimSpace(ids.IMSI) == "" {
+	if cardErr == nil && ctx.Err() == nil && strings.TrimSpace(ids.IMSI) == "" {
 		if imsi, err := m.getIMSIStrictLive(ctx); err == nil {
 			ids.IMSI = imsi
 		}

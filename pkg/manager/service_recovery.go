@@ -94,6 +94,27 @@ func isServiceTimeoutError(err error) bool {
 	return errors.As(err, &timeoutErr)
 }
 
+type callerManagedServiceTimeoutsKey struct{}
+
+// WithCallerManagedServiceTimeouts leaves service timeouts from GetOperatingMode,
+// GetUIMReadiness, and live ICCID/IMSI reads to the caller. Those timeouts do
+// not trigger service rebinds or count toward automatic core recovery.
+// Non-timeout recovery still applies.
+func WithCallerManagedServiceTimeouts(ctx context.Context) context.Context {
+	return context.WithValue(ctx, callerManagedServiceTimeoutsKey{}, true)
+}
+
+func isCallerManagedServiceTimeout(ctx context.Context, err error) bool {
+	return ctx != nil && ctx.Value(callerManagedServiceTimeoutsKey{}) == true && isServiceTimeoutError(err)
+}
+
+func serviceRequestErr(ctx context.Context) error {
+	if ctx == nil {
+		return nil
+	}
+	return ctx.Err()
+}
+
 func (m *Manager) shouldRecoverServiceOperationError(service string, op string, err error, serviceUnavailableText string) bool {
 	if shouldRecoverServiceError(service, err, serviceUnavailableText) {
 		return true
@@ -327,11 +348,18 @@ func (m *Manager) withDMSRecovery(op string, fn func(dms *qmi.DMSService) error)
 }
 
 func withDMSRecoveryValue[T any](m *Manager, op string, fn func(dms *qmi.DMSService) (T, error)) (T, error) {
+	return withDMSRecoveryContextValue(m, context.Background(), op, fn)
+}
+
+func withDMSRecoveryContextValue[T any](m *Manager, ctx context.Context, op string, fn func(dms *qmi.DMSService) (T, error)) (T, error) {
 	var zero T
+	if err := serviceRequestErr(ctx); err != nil {
+		return zero, err
+	}
 
 	dms, err := m.ensureDMSService()
 	if err != nil {
-		if m.shouldRecoverDMSError(op, err) {
+		if m.shouldRecoverDMSError(ctx, op, err) {
 			m.logServiceRecovery("DMS", op, "initial", err, "DMS ensure failed (core recovery skipped)")
 		}
 		return zero, err
@@ -350,7 +378,7 @@ func withDMSRecoveryValue[T any](m *Manager, op string, fn func(dms *qmi.DMSServ
 			Debug("DMS card-backed read reported card not ready; skipping service recovery and leaving the retry to the caller")
 		return result, err
 	}
-	if !m.shouldRecoverDMSError(op, err) {
+	if !m.shouldRecoverDMSError(ctx, op, err) {
 		return result, err
 	}
 
@@ -364,13 +392,16 @@ func withDMSRecoveryValue[T any](m *Manager, op string, fn func(dms *qmi.DMSServ
 		return zero, fmt.Errorf("%s: DMS rebind failed: %w (initial=%v)", op, rebindErr, err)
 	}
 
+	if ctxErr := serviceRequestErr(ctx); ctxErr != nil {
+		return zero, errors.Join(err, ctxErr)
+	}
 	retryResult, retryErr := fn(dms)
 	if retryErr == nil {
 		m.noteServiceOperationSuccess("DMS", op)
 		m.log.WithField("service_name", "DMS").WithField("op", op).WithField("phase", "retry").Info("DMS operation recovered after rebind")
 		return retryResult, nil
 	}
-	if m.shouldRecoverDMSError(op, retryErr) && !isDMSCardNotReadyReadError(op, retryErr) {
+	if m.shouldRecoverDMSError(ctx, op, retryErr) && !isDMSCardNotReadyReadError(op, retryErr) {
 		m.logServiceRecovery("DMS", op, "retry", retryErr, "DMS operation still failing after rebind; escalating to core recovery")
 		m.triggerCoreRecoveryFromService("DMS", op, "retry", retryErr)
 	}
@@ -465,8 +496,8 @@ func (m *Manager) rebindDMSService(reason string) (*qmi.DMSService, error) {
 	return allocated, nil
 }
 
-func (m *Manager) shouldRecoverDMSError(op string, err error) bool {
-	return m.shouldRecoverServiceOperationError("DMS", op, err, "dms service not available")
+func (m *Manager) shouldRecoverDMSError(ctx context.Context, op string, err error) bool {
+	return !isCallerManagedServiceTimeout(ctx, err) && m.shouldRecoverServiceOperationError("DMS", op, err, "dms service not available")
 }
 
 func (m *Manager) withNASRecovery(op string, fn func(nas *qmi.NASService) error) error {

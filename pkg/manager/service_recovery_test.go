@@ -39,6 +39,68 @@ func TestServiceNotSupportedDoesNotTriggerRecovery(t *testing.T) {
 	}
 }
 
+func TestCallerManagedServiceTimeoutsDoNotTriggerRecovery(t *testing.T) {
+	m := newRecoveryTestManager()
+	m.cfg.RecoveryPolicy.ServiceTimeoutThreshold = 2
+	m.ensureUIMServiceHook = func() (*qmi.UIMService, error) { return &qmi.UIMService{}, nil }
+	m.ensureDMSServiceHook = func() (*qmi.DMSService, error) { return &qmi.DMSService{}, nil }
+	m.rebindUIMServiceHook = func(string) (*qmi.UIMService, error) {
+		t.Fatal("unexpected UIM rebind")
+		return nil, nil
+	}
+	m.rebindDMSServiceHook = func(string) (*qmi.DMSService, error) {
+		t.Fatal("unexpected DMS rebind")
+		return nil, nil
+	}
+
+	probeBothServices := func(ctx context.Context) {
+		t.Helper()
+		_, err := withUIMRecoveryContextValue(m, ctx, "GetUIMReadiness.GetCardStatusDetails", func(*qmi.UIMService) (string, error) {
+			return "", context.DeadlineExceeded
+		})
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Fatalf("UIM error = %v, want deadline exceeded", err)
+		}
+		_, err = withDMSRecoveryContextValue(m, ctx, "GetOperatingMode", func(*qmi.DMSService) (string, error) {
+			return "", &qmi.TimeoutError{}
+		})
+		if !qmi.IsTimeoutError(err) {
+			t.Fatalf("DMS error = %v, want QMI timeout", err)
+		}
+	}
+
+	ctx := WithCallerManagedServiceTimeouts(context.Background())
+	for range 2 {
+		probeBothServices(ctx)
+	}
+	if stats := m.Stats(); stats.ServiceTimeouts != 0 || stats.ResetEvents != 0 {
+		t.Fatalf("caller-managed probes caused automatic recovery: %+v", stats)
+	}
+
+	probeBothServices(context.Background())
+	if evt := waitInternalRecoveryEvent(t, m.eventCh, time.Second); evt != eventModemReset {
+		t.Fatalf("ordinary UIM and DMS timeouts queued %v, want modem reset", evt)
+	}
+}
+
+func TestCallerManagedServiceTimeoutsStillRebindInvalidClient(t *testing.T) {
+	m := newRecoveryTestManager()
+	m.ensureUIMServiceHook = func() (*qmi.UIMService, error) { return &qmi.UIMService{}, nil }
+	rebound := &qmi.UIMService{}
+	m.rebindUIMServiceHook = func(string) (*qmi.UIMService, error) { return rebound, nil }
+
+	ctx := WithCallerManagedServiceTimeouts(context.Background())
+	value, err := withUIMRecoveryContextValue(m, ctx, "GetIMSI.UIM", func(uim *qmi.UIMService) (string, error) {
+		if uim == rebound {
+			return "identity", nil
+		}
+		return "", recoverableQMIError(qmi.ServiceUIM, 0)
+	})
+	if value != "identity" || err != nil {
+		t.Fatalf("value = %q, err = %v, want success after rebind", value, err)
+	}
+}
+
 func TestWithIMSARecoveryRebindsAndRetries(t *testing.T) {
 	m := newRecoveryTestManager()
 	first := &qmi.IMSAService{}
