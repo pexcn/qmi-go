@@ -2047,7 +2047,7 @@ func (m *Manager) openLogicalChannelContextUngated(ctx context.Context, slot uin
 	if m.openLogicalChannelHook != nil {
 		return m.openLogicalChannelHook(ctx, slot, aid)
 	}
-	return withUIMRecoveryValue(m, "OpenLogicalChannel", func(uim *qmi.UIMService) (byte, error) {
+	return withUIMRecoveryContextValue(m, ctx, "OpenLogicalChannel", func(uim *qmi.UIMService) (byte, error) {
 		return uim.OpenLogicalChannel(ctx, slot, aid)
 	})
 }
@@ -2071,7 +2071,7 @@ func (m *Manager) closeLogicalChannelContextUngated(ctx context.Context, slot ui
 	if m.closeLogicalChannelHook != nil {
 		return m.closeLogicalChannelHook(ctx, slot, channel)
 	}
-	return m.withUIMRecovery("CloseLogicalChannel", func(uim *qmi.UIMService) error {
+	return m.withUIMRecovery(ctx, "CloseLogicalChannel", func(uim *qmi.UIMService) error {
 		return uim.CloseLogicalChannel(ctx, slot, channel)
 	})
 }
@@ -2094,7 +2094,7 @@ func (m *Manager) sendAPDUContextUngated(ctx context.Context, slot uint8, channe
 	if m.sendAPDUHook != nil {
 		return m.sendAPDUHook(ctx, slot, channel, command)
 	}
-	return withUIMRecoveryValue(m, "SendAPDU", func(uim *qmi.UIMService) ([]byte, error) {
+	return withUIMRecoveryContextValue(m, ctx, "SendAPDU", func(uim *qmi.UIMService) ([]byte, error) {
 		return uim.SendAPDU(ctx, slot, channel, command)
 	})
 }
@@ -2112,12 +2112,12 @@ func (m *Manager) uimAuthenticateContextUngated(ctx context.Context, sessionType
 	if m.uimAuthenticateHook != nil {
 		return m.uimAuthenticateHook(ctx, sessionType, aid, authContext, data)
 	}
-	return withUIMRecoveryValue(m, "UIMAuthenticate", uimAuthenticateResendGuard(func(uim *qmi.UIMService) (*qmi.UIMAuthenticateResult, error) {
+	return withUIMRecoveryContextValue(m, ctx, "UIMAuthenticate", uimAuthenticateResendGuard(func(uim *qmi.UIMService) (*qmi.UIMAuthenticateResult, error) {
 		return uim.Authenticate(ctx, sessionType, aid, authContext, data)
 	}))
 }
 
-// uimAuthenticateResendGuard stops withUIMRecoveryValue's rebind retry from resending
+// uimAuthenticateResendGuard stops the UIM recovery retry from resending
 // an Authenticate that may already have reached the card. Running the same RAND/AUTN
 // twice consumes the card's sequence number, so only failures that prove the request
 // never got there (client/service not ready) may be resent; after a timeout or a
@@ -2140,7 +2140,7 @@ func uimAuthenticateResendGuard(fn func(uim *qmi.UIMService) (*qmi.UIMAuthentica
 // GetNativeMCCMNC 获取原生归属地 MCC 和 MNC
 func (m *Manager) GetNativeSPN(ctx context.Context) (string, error) {
 	return withCardAccessValue(m, ctx, func() (string, error) {
-		return withUIMRecoveryValue(m, "GetNativeSPN", func(uim *qmi.UIMService) (string, error) {
+		return withUIMRecoveryContextValue(m, ctx, "GetNativeSPN", func(uim *qmi.UIMService) (string, error) {
 			return uim.GetNativeSPN(ctx)
 		})
 	})
@@ -2148,7 +2148,7 @@ func (m *Manager) GetNativeSPN(ctx context.Context) (string, error) {
 
 func (m *Manager) GetSIMMetadata(ctx context.Context) (*qmi.SIMMetadata, error) {
 	return withCardAccessValue(m, ctx, func() (*qmi.SIMMetadata, error) {
-		return withUIMRecoveryValue(m, "GetSIMMetadata", func(uim *qmi.UIMService) (*qmi.SIMMetadata, error) {
+		return withUIMRecoveryContextValue(m, ctx, "GetSIMMetadata", func(uim *qmi.UIMService) (*qmi.SIMMetadata, error) {
 			return uim.GetSIMMetadata(ctx)
 		})
 	})
@@ -2156,7 +2156,7 @@ func (m *Manager) GetSIMMetadata(ctx context.Context) (*qmi.SIMMetadata, error) 
 
 func (m *Manager) GetUSIMAID(ctx context.Context) ([]byte, error) {
 	return withCardAccessValue(m, ctx, func() ([]byte, error) {
-		return withUIMRecoveryValue(m, "GetUSIMAID", func(uim *qmi.UIMService) ([]byte, error) {
+		return withUIMRecoveryContextValue(m, ctx, "GetUSIMAID", func(uim *qmi.UIMService) ([]byte, error) {
 			return uim.GetUSIMAID(ctx)
 		})
 	})
@@ -2166,7 +2166,7 @@ func (m *Manager) GetUSIMAID(ctx context.Context) ([]byte, error) {
 // status, including each application's state and full AID.
 func (m *Manager) ListUIMApplications(ctx context.Context) ([]qmi.UIMApplication, error) {
 	return withCardAccessValue(m, ctx, func() ([]qmi.UIMApplication, error) {
-		return withUIMRecoveryValue(m, "ListUIMApplications", func(uim *qmi.UIMService) ([]qmi.UIMApplication, error) {
+		return withUIMRecoveryContextValue(m, ctx, "ListUIMApplications", func(uim *qmi.UIMService) ([]qmi.UIMApplication, error) {
 			return uim.ListApplications(ctx)
 		})
 	})
@@ -2174,7 +2174,7 @@ func (m *Manager) ListUIMApplications(ctx context.Context) ([]qmi.UIMApplication
 
 func (m *Manager) GetISIMAID(ctx context.Context) ([]byte, error) {
 	return withCardAccessValue(m, ctx, func() ([]byte, error) {
-		return withUIMRecoveryValue(m, "GetISIMAID", func(uim *qmi.UIMService) ([]byte, error) {
+		return withUIMRecoveryContextValue(m, ctx, "GetISIMAID", func(uim *qmi.UIMService) ([]byte, error) {
 			return uim.GetISIMAID(ctx)
 		})
 	})
@@ -2186,7 +2186,7 @@ func (m *Manager) GetHomePLMN(ctx context.Context) (mcc, mnc string, err error) 
 		mnc string
 	}
 	location, err := withCardAccessValue(m, ctx, func() (nativeLocation, error) {
-		return withUIMRecoveryValue(m, "GetHomePLMN", func(uim *qmi.UIMService) (nativeLocation, error) {
+		return withUIMRecoveryContextValue(m, ctx, "GetHomePLMN", func(uim *qmi.UIMService) (nativeLocation, error) {
 			localMCC, localMNC, callErr := uim.GetHomePLMN(ctx)
 			return nativeLocation{
 				mcc: localMCC,

@@ -9,15 +9,11 @@ import (
 	"github.com/iniwex5/qmi-go/pkg/qmi"
 )
 
-func (m *Manager) withUIMRecovery(op string, fn func(uim *qmi.UIMService) error) error {
-	_, err := withUIMRecoveryValue(m, op, func(uim *qmi.UIMService) (struct{}, error) {
+func (m *Manager) withUIMRecovery(ctx context.Context, op string, fn func(uim *qmi.UIMService) error) error {
+	_, err := withUIMRecoveryContextValue(m, ctx, op, func(uim *qmi.UIMService) (struct{}, error) {
 		return struct{}{}, fn(uim)
 	})
 	return err
-}
-
-func withUIMRecoveryValue[T any](m *Manager, op string, fn func(uim *qmi.UIMService) (T, error)) (T, error) {
-	return withUIMRecoveryContextValue(m, context.Background(), op, fn)
 }
 
 func withUIMRecoveryContextValue[T any](m *Manager, ctx context.Context, op string, fn func(uim *qmi.UIMService) (T, error)) (T, error) {

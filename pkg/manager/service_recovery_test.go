@@ -711,7 +711,7 @@ func TestServiceRecoveryCooldownSuppressesRepeatedCoreRecovery(t *testing.T) {
 
 	m.ensureUIMServiceHook = func() (*qmi.UIMService, error) { return &qmi.UIMService{}, nil }
 	m.rebindUIMServiceHook = func(reason string) (*qmi.UIMService, error) { return nil, ctlGetClientIDFailure() }
-	_ = m.withUIMRecovery("UIM.Op", func(uim *qmi.UIMService) error {
+	_ = m.withUIMRecovery(t.Context(), "UIM.Op", func(uim *qmi.UIMService) error {
 		return recoverableQMIError(qmi.ServiceUIM, qmi.UIMGetSlotStatus)
 	})
 
@@ -791,7 +791,7 @@ func TestServiceRecoveryEnsureHooks(t *testing.T) {
 	if err := m.withVOICERecovery("VOICE.Ensure", func(voice *qmi.VOICEService) error { return nil }); err != nil {
 		t.Fatalf("VOICE ensure path failed: %v", err)
 	}
-	if err := m.withUIMRecovery("UIM.Ensure", func(uim *qmi.UIMService) error { return nil }); err != nil {
+	if err := m.withUIMRecovery(t.Context(), "UIM.Ensure", func(uim *qmi.UIMService) error { return nil }); err != nil {
 		t.Fatalf("UIM ensure path failed: %v", err)
 	}
 
@@ -834,7 +834,7 @@ func TestUIMRecoveryRebindThenRetrySuccessAndReplayRegistration(t *testing.T) {
 	}
 
 	attempts := 0
-	err := m.withUIMRecovery("UIMGetSlotStatus", func(uim *qmi.UIMService) error {
+	err := m.withUIMRecovery(t.Context(), "UIMGetSlotStatus", func(uim *qmi.UIMService) error {
 		attempts++
 		if attempts == 1 {
 			return recoverableQMIError(qmi.ServiceUIM, qmi.UIMGetSlotStatus)
@@ -852,6 +852,34 @@ func TestUIMRecoveryRebindThenRetrySuccessAndReplayRegistration(t *testing.T) {
 	}
 	if registerCalls != 1 {
 		t.Fatalf("expected UIM indication replay once, got %d", registerCalls)
+	}
+}
+
+func TestUIMRecoverySkipsRetryWhenContextEndsDuringRebind(t *testing.T) {
+	m := newRecoveryTestManager()
+	m.cfg = normalizeConfig(Config{})
+	m.coreReady = true
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+
+	m.ensureUIMServiceHook = func() (*qmi.UIMService, error) { return &qmi.UIMService{}, nil }
+	m.rebindUIMServiceHook = func(reason string) (*qmi.UIMService, error) {
+		cancel()
+		return &qmi.UIMService{}, nil
+	}
+
+	attempts := 0
+	err := m.withUIMRecovery(ctx, "UIMPowerOnSIM", func(*qmi.UIMService) error {
+		attempts++
+		return recoverableQMIError(qmi.ServiceUIM, qmi.UIMPowerOnSIM)
+	})
+	if !errors.Is(err, context.Canceled) || attempts != 1 {
+		t.Fatalf("attempts = %d, err = %v; want one attempt and context cancellation", attempts, err)
+	}
+	select {
+	case event := <-m.eventCh:
+		t.Fatalf("expired request scheduled recovery: %v", event)
+	default:
 	}
 }
 
@@ -882,7 +910,7 @@ func TestUIMRecoveryRebindReplayRegistrationFailureNonFatal(t *testing.T) {
 	}
 
 	attempts := 0
-	err := m.withUIMRecovery("UIMGetSlotStatus", func(uim *qmi.UIMService) error {
+	err := m.withUIMRecovery(t.Context(), "UIMGetSlotStatus", func(uim *qmi.UIMService) error {
 		attempts++
 		if attempts == 1 {
 			return recoverableQMIError(qmi.ServiceUIM, qmi.UIMGetSlotStatus)
