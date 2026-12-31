@@ -128,6 +128,9 @@ func (e EventType) String() string {
 	}
 }
 
+// DisconnectReasonCoreRecovery marks data teardown as part of a core rebuild.
+const DisconnectReasonCoreRecovery = "core_recovery"
+
 // Event represents a connection event / Event 表示连接事件
 type Event struct {
 	Type                      EventType                                       // Event type / 事件类型

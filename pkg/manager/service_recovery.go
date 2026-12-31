@@ -214,12 +214,12 @@ func (m *Manager) detectTimeoutStorm(service string) {
 	}
 	m.globalTimeoutServices[service] = now
 
-	if len(m.globalTimeoutServices) >= stormMinSvcs {
+	if servicesAffected := len(m.globalTimeoutServices); servicesAffected >= stormMinSvcs {
 		if m.globalTimeoutStormAt.IsZero() || now.Sub(m.globalTimeoutStormAt) > stormCooldown {
 			m.globalTimeoutStormAt = now
 			m.globalTimeoutServices = make(map[string]time.Time)
-			m.log.Warn("Timeout storm detected; triggering immediate core recovery",
-				"services_affected", len(m.globalTimeoutServices))
+			m.log.WithField("services_affected", servicesAffected).
+				Warn("Timeout storm detected; triggering immediate core recovery")
 			m.enqueueModemResetEvent("timeout_storm")
 		}
 	}
@@ -314,8 +314,7 @@ func (m *Manager) RequestCoreRecovery(reason string) bool {
 		return false
 	}
 
-	cause := fmt.Errorf("%s", reason)
-	m.logServiceRecovery("POST_SWITCH", reason, "recover-core", cause, "Scheduling core recovery due to explicit request")
+	m.log.WithField("reason", reason).Info("Scheduling core recovery due to explicit request")
 	m.enqueueModemResetEvent("post_switch_recovery")
 	return true
 }

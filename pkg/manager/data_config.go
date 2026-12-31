@@ -63,7 +63,7 @@ func (m *Manager) ReconfigureDataConfig(ctx context.Context, cfg DataConfig) err
 		m.reconfiguringData = true
 		m.desiredConnection = false
 		m.mu.Unlock()
-		if err := m.doDisconnectWithContextLocked(ctx); err != nil {
+		if err := m.doDisconnectWithContextLocked(ctx, ""); err != nil {
 			m.mu.Lock()
 			m.reconfiguringData = false
 			m.desiredConnection = desired
@@ -117,7 +117,7 @@ func (m *Manager) ReconfigureDataConfig(ctx context.Context, cfg DataConfig) err
 		}
 		cleanupCtx, cancel := context.WithTimeout(context.Background(), stopTimeout)
 		defer cancel()
-		_ = m.doDisconnectWithContextLocked(cleanupCtx)
+		_ = m.doDisconnectWithContextLocked(cleanupCtx, "")
 		restorePrevious()
 	}
 

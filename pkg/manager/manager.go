@@ -3361,7 +3361,7 @@ func (m *Manager) handleModemResetEvent() {
 	m.modemResetPending = false
 	m.modemResetMu.Unlock()
 
-	m.log.Warn("Modem reset detected!")
+	m.log.Info("Starting QMI core recovery")
 	recovered := m.doRecoverFromModemReset()
 
 	m.modemResetMu.Lock()
@@ -3467,7 +3467,7 @@ func (m *Manager) doRecoverFromModemReset() bool {
 	// Recovery disconnects the default data call before cleanup. Do not let
 	// that modem-side operation overlap an independent IMS probe call.
 	m.blockIMSProbes()
-	m.doDisconnect()
+	m.disconnectDataCall(DisconnectReasonCoreRecovery)
 	m.cleanup()
 	m.snapshot.Reset()
 	m.mu.Lock()
@@ -4171,24 +4171,23 @@ func (m *Manager) teardownDefaultDataInterface() {
 }
 
 func (m *Manager) doDisconnect() {
-	m.dataOpMu.Lock()
-	defer m.dataOpMu.Unlock()
-	_ = m.doDisconnectLocked()
+	m.disconnectDataCall("")
 }
 
-func (m *Manager) doDisconnectLocked() error {
-
+func (m *Manager) disconnectDataCall(reason string) {
+	m.dataOpMu.Lock()
+	defer m.dataOpMu.Unlock()
 	m.log.Info("Disconnecting...")
 	ctx, cancel := m.opContext(m.cfg.Timeouts.Stop)
 	defer cancel()
-	return m.doDisconnectWithContextLocked(ctx)
+	_ = m.doDisconnectWithContextLocked(ctx, reason)
 }
 
 // doDisconnectWithContextLocked tears down the default data call while the
 // caller owns dataOpMu. It always clears local handles, even when a modem
 // StopNetworkInterface request fails, and returns the collected QMI errors so
 // transactional callers can decide whether to commit a new configuration.
-func (m *Manager) doDisconnectWithContextLocked(ctx context.Context) error {
+func (m *Manager) doDisconnectWithContextLocked(ctx context.Context, reason string) error {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -4221,7 +4220,7 @@ func (m *Manager) doDisconnectWithContextLocked(ctx context.Context) error {
 	m.setState(StateDisconnected)
 
 	// Emit disconnected event / 发送断开连接事件
-	m.emitEvent(Event{Type: EventDisconnected, State: StateDisconnected})
+	m.emitEvent(Event{Type: EventDisconnected, State: StateDisconnected, Reason: reason})
 	return errors.Join(errs...)
 }
 
@@ -4644,6 +4643,7 @@ func (m *Manager) handleIndication(evt qmi.Event) {
 		m.emitEvent(event)
 
 	case qmi.EventModemReset:
+		m.log.Warn("Modem reset indication received")
 		m.emitQMIIndicationEvent(EventModemReset, evt)
 		m.enqueueModemResetEvent("qmi_indication")
 
