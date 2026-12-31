@@ -33,6 +33,9 @@ func withUIMRecoveryContextValue[T any](m *Manager, ctx context.Context, op stri
 		}
 		return zero, err
 	}
+	if err := serviceRequestErr(ctx); err != nil {
+		return zero, err
+	}
 
 	result, err := fn(uim)
 	if err == nil {
@@ -50,7 +53,7 @@ func withUIMRecoveryContextValue[T any](m *Manager, ctx context.Context, op stri
 	m.uimRecoveryMu.Unlock()
 	if rebindErr != nil {
 		m.logServiceRecovery("UIM", op, "rebind", rebindErr, "UIM service rebind failed")
-		if !isCallerManagedServiceTimeout(ctx, rebindErr) {
+		if !skipContextServiceRecovery(ctx, rebindErr) {
 			m.triggerCoreRecoveryFromService("UIM", op, "rebind", rebindErr)
 		}
 		return zero, fmt.Errorf("%s: UIM rebind failed: %w (initial=%v)", op, rebindErr, err)
@@ -172,7 +175,7 @@ func (m *Manager) rebindUIMService(reason string) (*qmi.UIMService, error) {
 }
 
 func (m *Manager) shouldRecoverUIMError(ctx context.Context, op string, err error) bool {
-	return !isCallerManagedServiceTimeout(ctx, err) && m.shouldRecoverServiceOperationError("UIM", op, err, "uim service not available")
+	return !skipContextServiceRecovery(ctx, err) && m.shouldRecoverServiceOperationError("UIM", op, err, "uim service not available")
 }
 
 func (m *Manager) triggerCoreRecoveryFromUIM(op string, phase string, cause error) {

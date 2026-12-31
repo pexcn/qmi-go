@@ -20,16 +20,23 @@ func (m *Manager) PreWarmIdentities(forceAll bool) {
 	if m == nil {
 		return
 	}
+	ctx, cancel := m.beginIdentityWarmup()
 	generation := m.snapshot.IdentityGeneration()
-	go m.preWarmSMSC(generation)
 	go func(gen uint64) {
-		// 给予足够的超时时间，避免后台抓取时与其他初始化流程抢占导致超时
-		ctx, cancel := contextWithMaxTimeout(context.Background(), 10*time.Second)
 		defer cancel()
+		if m.WaitCoreReady(ctx) != nil || ctx.Err() != nil {
+			return
+		}
 
 		var wg sync.WaitGroup
 		var ids DeviceIdentities
 		var lock sync.Mutex // 保护此层局部变量写并发
+
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			m.preWarmSMSC(ctx, gen)
+		}()
 
 		current, staticReady := m.snapshot.Identities()
 		needHW := forceAll || !staticReady || current.IMEI == ""
@@ -91,7 +98,7 @@ func (m *Manager) PreWarmIdentities(forceAll bool) {
 		}()
 
 		wg.Wait()
-		if !m.snapshot.UpdateIdentitiesIfGeneration(ids, gen) {
+		if !m.storeWarmedIdentities(ctx, ids, gen) {
 			m.log.WithField("generation", gen).Debug("Skip stale device identities pre-warm write")
 			return
 		}
@@ -99,10 +106,40 @@ func (m *Manager) PreWarmIdentities(forceAll bool) {
 	}(generation)
 }
 
-func (m *Manager) preWarmSMSC(generation uint64) {
-	ctx, cancel := contextWithMaxTimeout(context.Background(), 10*time.Second)
-	defer cancel()
+func (m *Manager) beginIdentityWarmup() (context.Context, context.CancelFunc) {
+	m.identityWarmupMu.Lock()
+	defer m.identityWarmupMu.Unlock()
+	if m.identityWarmupCancel != nil {
+		m.identityWarmupCancel()
+	}
+	ctx, cancel := m.opContext(10 * time.Second)
+	ctx = WithCallerManagedServiceTimeouts(ctx)
+	m.identityWarmupCtx = ctx
+	m.identityWarmupCancel = cancel
+	return ctx, cancel
+}
 
+func (m *Manager) stopIdentityWarmup() {
+	m.identityWarmupMu.Lock()
+	defer m.identityWarmupMu.Unlock()
+	if m.identityWarmupCancel != nil {
+		m.identityWarmupCancel()
+		m.identityWarmupCtx = nil
+		m.identityWarmupCancel = nil
+	}
+}
+
+func (m *Manager) storeWarmedIdentities(ctx context.Context, ids DeviceIdentities, generation uint64) bool {
+	m.identityWarmupMu.Lock()
+	defer m.identityWarmupMu.Unlock()
+	return m.identityWarmupCtx == ctx && !errors.Is(ctx.Err(), context.Canceled) &&
+		m.snapshot.UpdateIdentitiesIfGeneration(ids, generation)
+}
+
+func (m *Manager) preWarmSMSC(ctx context.Context, generation uint64) {
+	if ctx.Err() != nil {
+		return
+	}
 	smsc, err := m.queryWMSSMSCWithContext(ctx)
 	if err != nil {
 		m.log.WithError(err).Debug("WMS SMSC pre-warm unavailable")
@@ -113,7 +150,7 @@ func (m *Manager) preWarmSMSC(generation uint64) {
 		m.log.Debug("WMS SMSC pre-warm returned an empty address")
 		return
 	}
-	if !m.snapshot.UpdateIdentitiesIfGeneration(DeviceIdentities{SMSC: smsc}, generation) {
+	if !m.storeWarmedIdentities(ctx, DeviceIdentities{SMSC: smsc}, generation) {
 		m.log.WithField("generation", generation).Debug("Skip stale SMSC pre-warm write")
 		return
 	}
@@ -146,7 +183,7 @@ func (m *Manager) CTLGetServiceVersions() map[uint8]qmi.ServiceVersion {
 
 // GetDeviceSerialNumbers 获取设备序列号信息（含 IMEI）
 func (m *Manager) GetDeviceSerialNumbers(ctx context.Context) (*qmi.DeviceInfo, error) {
-	return withDMSRecoveryValue(m, "GetDeviceSerialNumbers", func(dms *qmi.DMSService) (*qmi.DeviceInfo, error) {
+	return withDMSRecoveryContextValue(m, ctx, "GetDeviceSerialNumbers", func(dms *qmi.DMSService) (*qmi.DeviceInfo, error) {
 		return dms.GetDeviceSerialNumbers(ctx)
 	})
 }
@@ -157,7 +194,7 @@ func (m *Manager) GetDeviceRevision(ctx context.Context) (string, string, error)
 		fw string
 		hw string
 	}
-	rev, err := withDMSRecoveryValue(m, "GetDeviceRevision", func(dms *qmi.DMSService) (revision, error) {
+	rev, err := withDMSRecoveryContextValue(m, ctx, "GetDeviceRevision", func(dms *qmi.DMSService) (revision, error) {
 		fw, hw, callErr := dms.GetDeviceRevision(ctx)
 		return revision{fw: fw, hw: hw}, callErr
 	})
@@ -169,14 +206,14 @@ func (m *Manager) GetDeviceRevision(ctx context.Context) (string, string, error)
 
 // GetManufacturer 获取模组厂商
 func (m *Manager) GetManufacturer(ctx context.Context) (string, error) {
-	return withDMSRecoveryValue(m, "GetManufacturer", func(dms *qmi.DMSService) (string, error) {
+	return withDMSRecoveryContextValue(m, ctx, "GetManufacturer", func(dms *qmi.DMSService) (string, error) {
 		return dms.GetManufacturer(ctx)
 	})
 }
 
 // GetModel 获取模组型号
 func (m *Manager) GetModel(ctx context.Context) (string, error) {
-	return withDMSRecoveryValue(m, "GetModel", func(dms *qmi.DMSService) (string, error) {
+	return withDMSRecoveryContextValue(m, ctx, "GetModel", func(dms *qmi.DMSService) (string, error) {
 		return dms.GetModel(ctx)
 	})
 }
@@ -666,7 +703,7 @@ func (m *Manager) UIMRefreshRegisterAll(ctx context.Context, req qmi.UIMRefreshR
 // GetSIMStatus 获取 SIM 卡状态
 func (m *Manager) GetSIMStatus(ctx context.Context) (qmi.SIMStatus, error) {
 	return withCardAccessValue(m, ctx, func() (qmi.SIMStatus, error) {
-		return withDMSRecoveryValue(m, "GetSIMStatus", func(dms *qmi.DMSService) (qmi.SIMStatus, error) {
+		return withDMSRecoveryContextValue(m, ctx, "GetSIMStatus", func(dms *qmi.DMSService) (qmi.SIMStatus, error) {
 			return dms.GetSIMStatus(ctx)
 		})
 	})
@@ -890,7 +927,7 @@ func (m *Manager) WMSGetRoutes(ctx context.Context) (*qmi.WMSRouteConfig, error)
 
 // WMSGetSMSCAddress queries the modem's current SMSC without accessing UIM/APDU.
 func (m *Manager) WMSGetSMSCAddress(ctx context.Context) (string, error) {
-	return withWMSRecoveryValue(m, "WMSGetSMSCAddress", func(wms *qmi.WMSService) (string, error) {
+	return withWMSRecoveryContextValue(m, ctx, "WMSGetSMSCAddress", func(wms *qmi.WMSService) (string, error) {
 		return wms.GetSMSCAddress(ctx)
 	})
 }

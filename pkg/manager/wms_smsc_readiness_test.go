@@ -31,7 +31,9 @@ func TestPreWarmSMSCStoresCurrentIdentityGeneration(t *testing.T) {
 		return "+447870002308", nil
 	}
 
-	m.preWarmSMSC(m.snapshot.IdentityGeneration())
+	ctx, cancel := m.beginIdentityWarmup()
+	defer cancel()
+	m.preWarmSMSC(ctx, m.snapshot.IdentityGeneration())
 
 	ids, _ := m.snapshot.Identities()
 	if ids.SMSC != "+447870002308" {
@@ -50,11 +52,46 @@ func TestPreWarmSMSCDropsStaleIdentityGeneration(t *testing.T) {
 	staleGeneration := m.snapshot.IdentityGeneration()
 	m.snapshot.ResetIdentities(false)
 
-	m.preWarmSMSC(staleGeneration)
+	ctx, cancel := m.beginIdentityWarmup()
+	defer cancel()
+	m.preWarmSMSC(ctx, staleGeneration)
 
 	ids, _ := m.snapshot.Identities()
 	if ids.SMSC != "" {
 		t.Fatalf("stale SMSC query repopulated identities: %q", ids.SMSC)
+	}
+}
+
+func TestIdentityWarmupSupersedesPreviousRead(t *testing.T) {
+	m := newRecoveryTestManager()
+	generation := m.snapshot.IdentityGeneration()
+	oldCtx, cancelOld := m.beginIdentityWarmup()
+	defer cancelOld()
+	ctx, cancel := m.beginIdentityWarmup()
+	defer cancel()
+
+	if oldCtx.Err() != context.Canceled {
+		t.Fatalf("previous warmup context = %v, want canceled", oldCtx.Err())
+	}
+	if m.storeWarmedIdentities(oldCtx, DeviceIdentities{SMSC: "old"}, generation) {
+		t.Fatal("superseded warmup wrote identities")
+	}
+	if !m.storeWarmedIdentities(ctx, DeviceIdentities{SMSC: "new"}, generation) {
+		t.Fatal("active warmup could not write identities")
+	}
+}
+
+func TestGetSIMStatusWithExpiredContextSkipsServiceAllocation(t *testing.T) {
+	m := newRecoveryTestManager()
+	m.ensureDMSServiceHook = func() (*qmi.DMSService, error) {
+		t.Fatal("expired SIM probe tried to allocate DMS service")
+		return nil, nil
+	}
+
+	ctx, cancel := context.WithTimeout(context.Background(), 0)
+	defer cancel()
+	if _, err := m.GetSIMStatus(ctx); err != context.DeadlineExceeded {
+		t.Fatalf("GetSIMStatus() error = %v, want deadline exceeded", err)
 	}
 }
 

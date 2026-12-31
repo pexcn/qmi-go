@@ -96,16 +96,19 @@ func isServiceTimeoutError(err error) bool {
 
 type callerManagedServiceTimeoutsKey struct{}
 
-// WithCallerManagedServiceTimeouts leaves service timeouts from GetOperatingMode,
-// GetUIMReadiness, and live ICCID/IMSI reads to the caller. Those timeouts do
-// not trigger service rebinds or count toward automatic core recovery.
-// Non-timeout recovery still applies.
+// WithCallerManagedServiceTimeouts leaves timeouts from operating mode, UIM
+// readiness, SIM identity/status, device identity, and SMSC reads to the
+// caller. These timeouts do not count toward automatic service or core recovery.
 func WithCallerManagedServiceTimeouts(ctx context.Context) context.Context {
 	return context.WithValue(ctx, callerManagedServiceTimeoutsKey{}, true)
 }
 
 func isCallerManagedServiceTimeout(ctx context.Context, err error) bool {
 	return ctx != nil && ctx.Value(callerManagedServiceTimeoutsKey{}) == true && isServiceTimeoutError(err)
+}
+
+func skipContextServiceRecovery(ctx context.Context, err error) bool {
+	return errors.Is(serviceRequestErr(ctx), context.Canceled) || isCallerManagedServiceTimeout(ctx, err)
 }
 
 func serviceRequestErr(ctx context.Context) error {
@@ -364,6 +367,9 @@ func withDMSRecoveryContextValue[T any](m *Manager, ctx context.Context, op stri
 		}
 		return zero, err
 	}
+	if err := serviceRequestErr(ctx); err != nil {
+		return zero, err
+	}
 
 	result, err := fn(dms)
 	if err == nil {
@@ -497,7 +503,7 @@ func (m *Manager) rebindDMSService(reason string) (*qmi.DMSService, error) {
 }
 
 func (m *Manager) shouldRecoverDMSError(ctx context.Context, op string, err error) bool {
-	return !isCallerManagedServiceTimeout(ctx, err) && m.shouldRecoverServiceOperationError("DMS", op, err, "dms service not available")
+	return !skipContextServiceRecovery(ctx, err) && m.shouldRecoverServiceOperationError("DMS", op, err, "dms service not available")
 }
 
 func (m *Manager) withNASRecovery(op string, fn func(nas *qmi.NASService) error) error {
@@ -651,13 +657,23 @@ func (m *Manager) withWMSRecovery(op string, fn func(wms *qmi.WMSService) error)
 }
 
 func withWMSRecoveryValue[T any](m *Manager, op string, fn func(wms *qmi.WMSService) (T, error)) (T, error) {
+	return withWMSRecoveryContextValue(m, context.Background(), op, fn)
+}
+
+func withWMSRecoveryContextValue[T any](m *Manager, ctx context.Context, op string, fn func(wms *qmi.WMSService) (T, error)) (T, error) {
 	var zero T
+	if err := serviceRequestErr(ctx); err != nil {
+		return zero, err
+	}
 
 	wms, err := m.ensureWMSService()
 	if err != nil {
-		if m.shouldRecoverWMSError(op, err) {
+		if m.shouldRecoverWMSError(ctx, op, err) {
 			m.logServiceRecovery("WMS", op, "initial", err, "WMS ensure failed (core recovery skipped)")
 		}
+		return zero, err
+	}
+	if err := serviceRequestErr(ctx); err != nil {
 		return zero, err
 	}
 
@@ -666,7 +682,7 @@ func withWMSRecoveryValue[T any](m *Manager, op string, fn func(wms *qmi.WMSServ
 		m.noteServiceOperationSuccess("WMS", op)
 		return result, nil
 	}
-	if !m.shouldRecoverWMSError(op, err) {
+	if !m.shouldRecoverWMSError(ctx, op, err) {
 		return result, err
 	}
 
@@ -680,13 +696,16 @@ func withWMSRecoveryValue[T any](m *Manager, op string, fn func(wms *qmi.WMSServ
 		return zero, fmt.Errorf("%s: WMS rebind failed: %w (initial=%v)", op, rebindErr, err)
 	}
 
+	if ctxErr := serviceRequestErr(ctx); ctxErr != nil {
+		return zero, errors.Join(err, ctxErr)
+	}
 	retryResult, retryErr := fn(wms)
 	if retryErr == nil {
 		m.noteServiceOperationSuccess("WMS", op)
 		m.log.WithField("service_name", "WMS").WithField("op", op).WithField("phase", "retry").Info("WMS operation recovered after rebind")
 		return retryResult, nil
 	}
-	if m.shouldRecoverWMSError(op, retryErr) {
+	if m.shouldRecoverWMSError(ctx, op, retryErr) {
 		m.logServiceRecovery("WMS", op, "retry", retryErr, "WMS operation still failing after rebind (core recovery skipped)")
 	}
 	return retryResult, retryErr
@@ -787,8 +806,8 @@ func (m *Manager) rebindWMSService(reason string) (*qmi.WMSService, error) {
 	return allocated, nil
 }
 
-func (m *Manager) shouldRecoverWMSError(op string, err error) bool {
-	return m.shouldRecoverServiceOperationError("WMS", op, err, "wms service not available")
+func (m *Manager) shouldRecoverWMSError(ctx context.Context, op string, err error) bool {
+	return !skipContextServiceRecovery(ctx, err) && m.shouldRecoverServiceOperationError("WMS", op, err, "wms service not available")
 }
 
 func (m *Manager) withVOICERecovery(op string, fn func(voice *qmi.VOICEService) error) error {

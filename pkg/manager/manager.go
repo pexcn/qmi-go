@@ -250,6 +250,9 @@ type Manager struct {
 	uimLastRecoverSignal    time.Time
 	uimRecoverCooldown      time.Duration
 	wmsReplayInProgress     bool
+	identityWarmupMu        sync.Mutex
+	identityWarmupCtx       context.Context
+	identityWarmupCancel    context.CancelFunc
 	serviceTimeoutMu        sync.Mutex
 	serviceTimeoutFailures  map[serviceTimeoutKey]serviceTimeoutWindow
 
@@ -609,7 +612,9 @@ func (m *Manager) StartCoreContext(ctx context.Context) error {
 	}
 
 	// Start event loop / 启动事件循环
+	m.mu.Lock()
 	m.ctx, m.cancel = context.WithCancel(context.Background())
+	m.mu.Unlock()
 	m.stopScheduledTimers()
 	m.wg.Add(2)
 	go m.eventLoop()
@@ -3049,6 +3054,7 @@ func (m *Manager) checkSIM() error {
 }
 
 func (m *Manager) cleanup() {
+	m.stopIdentityWarmup()
 	// Temporary IMS probes use the shared QMI transport and own a WDS client
 	// ID. Stop or core recovery must drain them before this method clears and
 	// closes the shared client.
@@ -3447,13 +3453,15 @@ func (m *Manager) openClientAndAllocateServices(ctx context.Context) error {
 }
 
 func (m *Manager) doRecoverFromModemReset() bool {
-	m.mu.RLock()
-	desiredConnection := m.desiredConnection
-	isStopping := m.state == StateStopping
-	m.mu.RUnlock()
-	if isStopping {
+	m.mu.Lock()
+	if m.state == StateStopping {
+		m.mu.Unlock()
 		return false
 	}
+	desiredConnection := m.desiredConnection
+	m.markCoreNotReadyLocked("recover_reinit_services", nil)
+	m.mu.Unlock()
+	m.stopIdentityWarmup()
 
 	m.recoverAttempts.Add(1)
 	// Recovery disconnects the default data call before cleanup. Do not let
