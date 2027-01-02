@@ -863,12 +863,76 @@ func TestParseNetworkRejectIndication(t *testing.T) {
 	}
 }
 
+func TestParseNetworkScanResultsPCSDigit(t *testing.T) {
+	// 460/00、460/01 是两位 MNC(PCS 关),310/260 是三位 MNC(PCS 开)。
+	packet := &Packet{
+		TLVs: []TLV{
+			{Type: 0x10, Value: []byte{
+				0x03, 0x00,
+				0xCC, 0x01, 0x00, 0x00, 0x02, 0x04, 'C', 'M', 'C', 'C',
+				0xCC, 0x01, 0x01, 0x00, 0x02, 0x06, 'U', 'N', 'I', 'C', 'O', 'M',
+				0x36, 0x01, 0x04, 0x01, 0x02, 0x08, 'T', '-', 'M', 'o', 'b', 'i', 'l', 'e',
+			}},
+			{Type: 0x11, Value: []byte{
+				0x03, 0x00,
+				0xCC, 0x01, 0x00, 0x00, 0x08,
+				0xCC, 0x01, 0x01, 0x00, 0x08,
+				0x36, 0x01, 0x04, 0x01, 0x08,
+			}},
+			{Type: 0x12, Value: []byte{
+				0x03, 0x00,
+				0xCC, 0x01, 0x00, 0x00, 0x00,
+				0xCC, 0x01, 0x01, 0x00, 0x00,
+				0x36, 0x01, 0x04, 0x01, 0x01,
+			}},
+		},
+	}
+	results := parseNetworkScanResults(packet)
+	if len(results) != 3 {
+		t.Fatalf("unexpected scan results: %+v", results)
+	}
+	want := []struct {
+		mcc, mnc string
+		pcs      bool
+	}{
+		{"460", "00", false},
+		{"460", "01", false},
+		{"310", "260", true},
+	}
+	for i, w := range want {
+		got := results[i]
+		if got.MCC != w.mcc || got.MNC != w.mnc || got.IncludesPCSDigit != w.pcs {
+			t.Fatalf("result %d = %+v, want MCC %s MNC %s PCS %v", i, got, w.mcc, w.mnc, w.pcs)
+		}
+		if len(got.RATs) != 1 || got.RATs[0] != 0x08 {
+			t.Fatalf("result %d RATs = %v, want [0x08]", i, got.RATs)
+		}
+	}
+}
+
+func TestParseNetworkScanResultsWithoutPCSTLV(t *testing.T) {
+	packet := &Packet{
+		TLVs: []TLV{
+			{Type: 0x10, Value: []byte{
+				0x01, 0x00,
+				0xCC, 0x01, 0x0B, 0x00, 0x02, 0x02, 'C', 'T',
+			}},
+		},
+	}
+	results := parseNetworkScanResults(packet)
+	if len(results) != 1 || results[0].MNC != "11" || results[0].IncludesPCSDigit {
+		t.Fatalf("unexpected scan results: %+v", results)
+	}
+}
+
 func TestParseIncrementalNetworkScanIndication(t *testing.T) {
 	packet := &Packet{
 		TLVs: []TLV{
-			{Type: 0x10, Value: []byte{0x01, 0x00, 0xCC, 0x01, 0x01, 0x00, 0x02, 0x03, 'C', 'M', 'C'}},
-			{Type: 0x11, Value: []byte{0x01, 0x00, 0xCC, 0x01, 0x01, 0x00, 0x08}},
-			{Type: 0x12, Value: []byte{0x01}},
+			{Type: 0x01, Value: []byte{0x00, 0x00, 0x00, 0x00}},
+			{Type: 0x10, Value: []byte{
+				0x01, 0x00,
+				0xCC, 0x01, 0x01, 0x00, 0x02, 0x08, 0x00, 0x06, 'U', 'N', 'I', 'C', 'O', 'M',
+			}},
 		},
 	}
 	info, err := ParseIncrementalNetworkScanIndication(packet)
@@ -878,7 +942,7 @@ func TestParseIncrementalNetworkScanIndication(t *testing.T) {
 	if !info.ScanComplete || len(info.Results) != 1 {
 		t.Fatalf("unexpected incremental scan payload: %+v", info)
 	}
-	if got := info.Results[0]; got.MCC != "460" || got.MNC != "001" || len(got.RATs) != 1 || got.RATs[0] != 0x08 {
+	if got := info.Results[0]; got.MCC != "460" || got.MNC != "01" || got.IncludesPCSDigit || len(got.RATs) != 1 || got.RATs[0] != 0x08 {
 		t.Fatalf("unexpected incremental scan entry: %+v", got)
 	}
 }

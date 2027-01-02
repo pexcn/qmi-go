@@ -328,14 +328,16 @@ func TestHandleIndicationNASIncrementalScanMergesResults(t *testing.T) {
 	m.handleIndication(qmi.Event{
 		Type: qmi.EventNASIncrementalNetworkScan,
 		Packet: &qmi.Packet{TLVs: []qmi.TLV{
+			{Type: 0x01, Value: []byte{0x01, 0x00, 0x00, 0x00}}, // partial
 			{Type: 0x10, Value: []byte{
 				0x01, 0x00, // 1 item
 				0xCC, 0x01, // MCC=460
 				0x00, 0x00, // MNC=0
 				0x02, // Available
+				0x08, // LTE
+				0x00, // no PCS digit
 				0x03, 'C', 'M', 'C',
 			}},
-			{Type: 0x12, Value: []byte{0x00}},
 		}},
 	})
 	first, firstTS, firstValid := m.snapshot.NASIncrementalScan()
@@ -347,14 +349,16 @@ func TestHandleIndicationNASIncrementalScanMergesResults(t *testing.T) {
 	m.handleIndication(qmi.Event{
 		Type: qmi.EventNASIncrementalNetworkScan,
 		Packet: &qmi.Packet{TLVs: []qmi.TLV{
+			{Type: 0x01, Value: []byte{0x00, 0x00, 0x00, 0x00}}, // complete
 			{Type: 0x10, Value: []byte{
 				0x01, 0x00, // 1 item
 				0xCC, 0x01, // MCC=460
 				0x01, 0x00, // MNC=1
 				0x01, // Current
+				0x08, // LTE
+				0x00, // no PCS digit
 				0x03, 'C', 'U', 'M',
 			}},
-			{Type: 0x12, Value: []byte{0x01}},
 		}},
 	})
 

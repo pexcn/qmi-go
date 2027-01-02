@@ -131,11 +131,21 @@ const (
 
 // NetworkScanResult represents a network found during scan / NetworkScanResult 代表扫描期间发现的网络
 type NetworkScanResult struct {
-	MCC         string
-	MNC         string
-	Status      uint8 // 0: Unknown, 1: Current, 2: Available, 3: Forbidden
-	Description string
-	RATs        []uint8
+	MCC              string
+	MNC              string
+	IncludesPCSDigit bool
+	Status           uint8 // 0: Unknown, 1: Current, 2: Available, 3: Forbidden
+	Description      string
+	RATs             []uint8
+}
+
+// formatMNC 按 PCS 标志决定 MNC 位数:带 PCS 位是三位,否则两位。
+// MNC 数值本身不携带位数信息,460/00 与 460/000 是不同 PLMN。
+func formatMNC(mnc uint16, includesPCSDigit bool) string {
+	if includesPCSDigit || mnc >= 100 {
+		return fmt.Sprintf("%03d", mnc)
+	}
+	return fmt.Sprintf("%02d", mnc)
 }
 
 // SignalInfo contains detailed signal strength information / SignalInfo 包含详细的信号强度信息
@@ -306,12 +316,12 @@ type LTECellInterFrequency struct {
 
 // LTECellLocationInfo contains serving LTE cell fields.
 type LTECellLocationInfo struct {
-	UEInIdle                 bool
-	MCC                      string
-	MNC                      string
-	TAC                      uint16
-	GlobalCellID             uint32
-	EARFCN                   uint16
+	UEInIdle     bool
+	MCC          string
+	MNC          string
+	TAC          uint16
+	GlobalCellID uint32
+	EARFCN       uint16
 	// HasEARFCN distinguishes a real band-1 EARFCN of zero from an omitted
 	// value in a manually assembled or incomplete response.
 	HasEARFCN                bool
@@ -1328,7 +1338,14 @@ func parseOperatorNamePacket(packet *Packet, checkResult bool) (*NASOperatorName
 }
 
 func parseNetworkScanResults(packet *Packet) []NetworkScanResult {
+	type scanKey struct {
+		mcc      uint16
+		mnc      uint16
+		pcsKnown bool
+		pcs      bool
+	}
 	var results []NetworkScanResult
+	var keys []scanKey
 
 	if tlv := FindTLV(packet.TLVs, 0x10); tlv != nil && len(tlv.Value) >= 2 {
 		n := int(binary.LittleEndian.Uint16(tlv.Value[0:2]))
@@ -1352,10 +1369,10 @@ func parseNetworkScanResults(packet *Packet) []NetworkScanResult {
 			}
 			results = append(results, NetworkScanResult{
 				MCC:         fmt.Sprintf("%03d", mcc),
-				MNC:         fmt.Sprintf("%03d", mnc),
 				Status:      status,
 				Description: desc,
 			})
+			keys = append(keys, scanKey{mcc: mcc, mnc: mnc})
 		}
 	}
 
@@ -1366,17 +1383,50 @@ func parseNetworkScanResults(packet *Packet) []NetworkScanResult {
 			if len(tlv.Value)-offset < 5 {
 				break
 			}
-			mcc := fmt.Sprintf("%03d", binary.LittleEndian.Uint16(tlv.Value[offset:offset+2]))
-			mnc := fmt.Sprintf("%03d", binary.LittleEndian.Uint16(tlv.Value[offset+2:offset+4]))
+			mcc := binary.LittleEndian.Uint16(tlv.Value[offset : offset+2])
+			mnc := binary.LittleEndian.Uint16(tlv.Value[offset+2 : offset+4])
 			rat := tlv.Value[offset+4]
 			offset += 5
 			for j := range results {
-				if results[j].MCC == mcc && results[j].MNC == mnc {
+				if keys[j].mcc == mcc && keys[j].mnc == mnc {
 					results[j].RATs = append(results[j].RATs, rat)
 					break
 				}
 			}
 		}
+	}
+
+	// MNC PCS Digit Include Status:每个候选的 MNC 是否带 PCS 位(三位)。
+	if tlv := FindTLV(packet.TLVs, 0x12); tlv != nil && len(tlv.Value) >= 2 {
+		n := int(binary.LittleEndian.Uint16(tlv.Value[0:2]))
+		offset := 2
+		for i := 0; i < n; i++ {
+			if len(tlv.Value)-offset < 5 {
+				break
+			}
+			mcc := binary.LittleEndian.Uint16(tlv.Value[offset : offset+2])
+			mnc := binary.LittleEndian.Uint16(tlv.Value[offset+2 : offset+4])
+			pcs := tlv.Value[offset+4] != 0
+			offset += 5
+			for j := range results {
+				if keys[j].mcc == mcc && keys[j].mnc == mnc {
+					keys[j].pcsKnown = true
+					keys[j].pcs = pcs
+					break
+				}
+			}
+		}
+	}
+
+	for j := range results {
+		pcs := keys[j].pcs
+		if !keys[j].pcsKnown {
+			// 模组未报 PCS 状态时按数值推断:三位数值必然带 PCS 位,
+			// 其余按两位处理(绝大多数 PLMN)。
+			pcs = keys[j].mnc >= 100
+		}
+		results[j].IncludesPCSDigit = pcs || keys[j].mnc >= 100
+		results[j].MNC = formatMNC(keys[j].mnc, pcs)
 	}
 
 	return results
@@ -1856,11 +1906,43 @@ func ParseIncrementalNetworkScanIndication(packet *Packet) (*NASIncrementalNetwo
 	if packet == nil {
 		return nil, fmt.Errorf("incremental network scan indication packet is nil")
 	}
-	info := &NASIncrementalNetworkScanInfo{
-		Results: parseNetworkScanResults(packet),
+	info := &NASIncrementalNetworkScanInfo{}
+	// Status:0=complete,1=partial,2=aborted。
+	if tlv := FindTLV(packet.TLVs, 0x01); tlv != nil && len(tlv.Value) >= 4 {
+		info.ScanComplete = binary.LittleEndian.Uint32(tlv.Value[0:4]) == 0
 	}
-	if tlv := FindTLV(packet.TLVs, 0x12); tlv != nil && len(tlv.Value) >= 1 {
-		info.ScanComplete = tlv.Value[0] != 0
+	// Network Information 元素:MCC,MNC,状态,RAT,PCS 标志,描述。
+	if tlv := FindTLV(packet.TLVs, 0x10); tlv != nil && len(tlv.Value) >= 2 {
+		n := int(binary.LittleEndian.Uint16(tlv.Value[0:2]))
+		offset := 2
+		for i := 0; i < n; i++ {
+			if len(tlv.Value)-offset < 8 {
+				break
+			}
+			mcc := binary.LittleEndian.Uint16(tlv.Value[offset : offset+2])
+			mnc := binary.LittleEndian.Uint16(tlv.Value[offset+2 : offset+4])
+			status := tlv.Value[offset+4]
+			rat := tlv.Value[offset+5]
+			pcs := tlv.Value[offset+6] != 0
+			descLen := int(tlv.Value[offset+7])
+			offset += 8
+			if len(tlv.Value)-offset < descLen {
+				break
+			}
+			desc := ""
+			if descLen > 0 {
+				desc = string(tlv.Value[offset : offset+descLen])
+				offset += descLen
+			}
+			info.Results = append(info.Results, NetworkScanResult{
+				MCC:              fmt.Sprintf("%03d", mcc),
+				MNC:              formatMNC(mnc, pcs),
+				IncludesPCSDigit: pcs || mnc >= 100,
+				Status:           status,
+				Description:      desc,
+				RATs:             []uint8{rat},
+			})
+		}
 	}
 	return info, nil
 }
