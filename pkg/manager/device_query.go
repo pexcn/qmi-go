@@ -1091,6 +1091,25 @@ func (m *Manager) WDSDiscoverIMSProfilesWithPCO(ctx context.Context, apn string)
 	return ipv4, ipv6, errors.Join(err, wds.Close())
 }
 
+// WDSDiscoverOrCreateIMSProfilesWithPCO is WDSDiscoverIMSProfilesWithPCO
+// with a provisioning fallback: when the modem has no IMS profile
+// requesting P-CSCF via PCO, one is updated or created on the modem.
+// See qmi.WDSService.DiscoverOrCreateIMSProfilesWithPCO.
+func (m *Manager) WDSDiscoverOrCreateIMSProfilesWithPCO(ctx context.Context, apn string) (ipv4, ipv6 uint8, err error) {
+	m.mu.RLock()
+	client, ready := m.client, m.coreReady && m.state != StateStopping
+	m.mu.RUnlock()
+	if client == nil || !ready {
+		return 0, 0, ErrServiceNotReady("WDS")
+	}
+	wds, err := qmi.NewWDSServiceWithContext(ctx, client)
+	if err != nil {
+		return 0, 0, fmt.Errorf("allocate WDS for IMS profile discovery: %w", err)
+	}
+	ipv4, ipv6, err = wds.DiscoverOrCreateIMSProfilesWithPCO(ctx, apn)
+	return ipv4, ipv6, errors.Join(err, wds.Close())
+}
+
 // IMSABind 显式绑定 IMSA 到指定 subscription/binding
 func (m *Manager) IMSABind(ctx context.Context, binding uint32) error {
 	return m.withIMSARecovery("IMSABind", func(imsa *qmi.IMSAService) error {

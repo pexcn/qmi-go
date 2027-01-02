@@ -863,3 +863,35 @@ func TestCallEndReasonPredicatesKeyOnTypeAndCode(t *testing.T) {
 		})
 	}
 }
+
+func TestBuildProfileSettingsTLVsPCSCFUsingPCO(t *testing.T) {
+	tlvs := buildProfileSettingsTLVs(WDSProfileSettings{
+		Name:             "ims",
+		APN:              "ims",
+		PDPType:          WDSPDPTypeIPv4OrIPv6,
+		HasPDPType:       true,
+		PCSCFUsingPCO:    true,
+		HasPCSCFUsingPCO: true,
+		IMCNFlag:         true,
+		HasIMCNFlag:      true,
+	})
+	byType := map[uint8][]byte{}
+	for _, tlv := range tlvs {
+		byType[tlv.Type] = tlv.Value
+	}
+	if got := byType[0x1F]; len(got) != 1 || got[0] != 1 {
+		t.Fatalf("PCSCF using PCO TLV 0x1F = %v, want [1]", got)
+	}
+	if got := byType[0x22]; len(got) != 1 || got[0] != 1 {
+		t.Fatalf("IMCN flag TLV 0x22 = %v, want [1]", got)
+	}
+	if got := string(byType[0x14]); got != "ims" {
+		t.Fatalf("APN TLV 0x14 = %q, want ims", got)
+	}
+	// Unset flags must not be encoded, so modify calls stay minimal.
+	for _, tlv := range buildProfileSettingsTLVs(WDSProfileSettings{APN: "ims"}) {
+		if tlv.Type == 0x1F || tlv.Type == 0x22 {
+			t.Fatalf("unexpected TLV 0x%02X without Has flag", tlv.Type)
+		}
+	}
+}

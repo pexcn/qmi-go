@@ -325,6 +325,16 @@ type WDSProfileSettings struct {
 	HasPDPType        bool
 	Authentication    uint8
 	HasAuthentication bool
+	// PCSCFUsingPCO (TLV 0x1F) makes the modem request a P-CSCF
+	// address via PCO when this profile activates a PDN. QMI has no
+	// equivalent flag on Start Network, so this profile property is
+	// the only user-space switch for PCO P-CSCF discovery.
+	PCSCFUsingPCO    bool
+	HasPCSCFUsingPCO bool
+	// IMCNFlag (TLV 0x22) marks the profile as IM CN subsystem (IMS)
+	// dedicated.
+	IMCNFlag    bool
+	HasIMCNFlag bool
 }
 
 // ChannelRates reports current and maximum link rates.
@@ -1038,6 +1048,77 @@ func (s *WDSService) DiscoverIMSProfilesWithPCO(ctx context.Context, apn string)
 	return ipv4, ipv6, ctx.Err()
 }
 
+// DiscoverOrCreateIMSProfilesWithPCO is DiscoverIMSProfilesWithPCO with a
+// provisioning fallback for modems that ship no IMS profile requesting
+// P-CSCF via PCO (common on generic sticks): when discovery finds nothing,
+// an existing profile matching apn is updated in place to request P-CSCF
+// via PCO, or a new IMS profile is created when none matches. The result
+// is persistent modem state, so later calls take the plain discovery path.
+// A zero index means no profile could be found or provisioned.
+func (s *WDSService) DiscoverOrCreateIMSProfilesWithPCO(ctx context.Context, apn string) (ipv4, ipv6 uint8, err error) {
+	profiles, err := s.GetProfileList(ctx, WDSProfileType3GPP)
+	if err != nil {
+		return 0, 0, err
+	}
+	settingsFor := func(p ProfileInfo) (ProfileSettings, error) {
+		return s.GetProfileSettings(ctx, p.Type, p.Index)
+	}
+	ipv4, ipv6 = pickIMSProfilesWithPCO(profiles, settingsFor, apn)
+	if ipv4 != 0 || ipv6 != 0 {
+		return ipv4, ipv6, ctx.Err()
+	}
+	index, err := s.ensureIMSProfileWithPCO(ctx, profiles, settingsFor, apn)
+	if err != nil {
+		return 0, 0, err
+	}
+	return index, index, nil
+}
+
+func (s *WDSService) ensureIMSProfileWithPCO(ctx context.Context, profiles []ProfileInfo, settingsFor func(ProfileInfo) (ProfileSettings, error), apn string) (uint8, error) {
+	apn = strings.TrimSpace(apn)
+	if apn == "" {
+		return 0, fmt.Errorf("IMS profile provisioning requires an APN")
+	}
+	// Prefer updating an existing APN-matching profile over creating a
+	// duplicate: only the PCO/IMCN flags change.
+	for _, profile := range profiles {
+		if profile.Type != WDSProfileType3GPP || profile.Index == 0 {
+			continue
+		}
+		settings, err := settingsFor(profile)
+		if err != nil || !strings.EqualFold(strings.TrimSpace(settings.APN), apn) {
+			continue
+		}
+		err = s.ModifyProfileSettings(ctx, profile.Type, profile.Index, WDSProfileSettings{
+			PCSCFUsingPCO:    true,
+			HasPCSCFUsingPCO: true,
+			IMCNFlag:         true,
+			HasIMCNFlag:      true,
+		})
+		if err != nil {
+			return 0, fmt.Errorf("enable PCO P-CSCF request on IMS profile %d: %w", profile.Index, err)
+		}
+		return profile.Index, nil
+	}
+	created, err := s.CreateProfile(ctx, WDSProfileType3GPP, WDSProfileSettings{
+		Name:             apn,
+		APN:              apn,
+		PDPType:          WDSPDPTypeIPv4OrIPv6,
+		HasPDPType:       true,
+		PCSCFUsingPCO:    true,
+		HasPCSCFUsingPCO: true,
+		IMCNFlag:         true,
+		HasIMCNFlag:      true,
+	})
+	if err != nil {
+		return 0, fmt.Errorf("create IMS profile with PCO P-CSCF request: %w", err)
+	}
+	if created == nil || created.Index == 0 {
+		return 0, fmt.Errorf("create IMS profile with PCO P-CSCF request: modem returned no profile index")
+	}
+	return created.Index, nil
+}
+
 type imsProfileCandidate struct {
 	index      uint8
 	dedicated  bool
@@ -1242,6 +1323,12 @@ func buildProfileSettingsTLVs(settings WDSProfileSettings) []TLV {
 	}
 	if settings.HasAuthentication {
 		tlvs = append(tlvs, NewTLVUint8(0x1D, settings.Authentication))
+	}
+	if settings.HasPCSCFUsingPCO {
+		tlvs = append(tlvs, NewTLVUint8(0x1F, boolToUint8(settings.PCSCFUsingPCO)))
+	}
+	if settings.HasIMCNFlag {
+		tlvs = append(tlvs, NewTLVUint8(0x22, boolToUint8(settings.IMCNFlag)))
 	}
 	return tlvs
 }
