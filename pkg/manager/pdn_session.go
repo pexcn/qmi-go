@@ -68,7 +68,7 @@ type pdnOps struct {
 	settings         func(context.Context, *qmi.WDSService, uint8) (*qmi.RuntimeSettings, error)
 	discoverEndpoint func(string) (uint32, error)
 	prepareUserspace func(string) error
-	claimNativeLink  func(string) (func() error, error)
+	claimNativeLink  func(string) (activate, release func() error, err error)
 	bringUp          func(string) error
 	flushRoutes      func(string) error
 	flushAddresses   func(string) error

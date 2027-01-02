@@ -88,7 +88,8 @@ func (m *Manager) OpenNativePDN(ctx context.Context, req PDNRequest) (_ PDNSessi
 		return nil, fmt.Errorf("%w: WDS status %d", ErrNativePDNBusy, status)
 	}
 	iface := m.cfg.Device.NetInterface
-	releaseLink, err = ops.claimNativeLink(iface)
+	var activateLink func() error
+	activateLink, releaseLink, err = ops.claimNativeLink(iface)
 	if err != nil {
 		return nil, fmt.Errorf("qmi manager: claim native PDN link: %w", err)
 	}
@@ -104,6 +105,11 @@ func (m *Manager) OpenNativePDN(ctx context.Context, req PDNRequest) (_ PDNSessi
 	handle, err = ops.start(ctx, wds, req)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %w", ErrPDNStart, err)
+	}
+	// Powering up the data link can depend on the modem already having a
+	// call. Use the same dial-before-link order as the default Native PDN.
+	if err := activateLink(); err != nil {
+		return nil, fmt.Errorf("qmi manager: bring native PDN link %s up: %w", iface, err)
 	}
 	settings, err := ops.settings(ctx, wds, req.IPFamily)
 	if err != nil {

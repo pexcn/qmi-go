@@ -59,26 +59,27 @@ func pdnLinkCapabilitiesAt(root, ifname string) (qmap, nativeRawIP bool, err err
 }
 
 // ClaimUserspaceLink prepares a standalone raw-IP netdev for an exclusive
-// userspace PDN. The returned function restores its link state and IPv6 sysctls.
-func ClaimUserspaceLink(ifname string) (release func() error, err error) {
+// userspace PDN. Activate it after dialing; release restores the link state
+// and IPv6 sysctls.
+func ClaimUserspaceLink(ifname string) (activate, release func() error, err error) {
 	_, rawIP, err := PDNLinkCapabilities(ifname)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if !rawIP {
-		return nil, fmt.Errorf("netcfg: %s is not a standalone raw-IP interface", ifname)
+		return nil, nil, fmt.Errorf("netcfg: %s is not a standalone raw-IP interface", ifname)
 	}
 	link, err := net.InterfaceByName(ifname)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	addrs, err := link.Addrs()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, addr := range addrs {
 		if ip, _, parseErr := net.ParseCIDR(addr.String()); parseErr == nil && ip.IsGlobalUnicast() {
-			return nil, fmt.Errorf("netcfg: %s already has a configured IP address", ifname)
+			return nil, nil, fmt.Errorf("netcfg: %s already has a configured IP address", ifname)
 		}
 	}
 
@@ -104,18 +105,29 @@ func ClaimUserspaceLink(ifname string) (release func() error, err error) {
 			continue
 		}
 		if readErr != nil {
-			return nil, errors.Join(readErr, release())
+			return nil, nil, errors.Join(readErr, release())
 		}
 		saved[path] = value
 		if err := os.WriteFile(path, []byte("0\n"), 0); err != nil {
-			return nil, errors.Join(err, release())
+			return nil, nil, errors.Join(err, release())
 		}
 	}
-	if link.Flags&net.FlagUp == 0 {
+	activate = func() error {
+		current, err := net.InterfaceByName(ifname)
+		if err != nil {
+			return err
+		}
+		if current.Index != link.Index {
+			return fmt.Errorf("netcfg: %s changed while opening the native PDN", ifname)
+		}
+		if current.Flags&net.FlagUp != 0 {
+			return nil
+		}
 		if err := BringUp(ifname); err != nil {
-			return nil, errors.Join(err, release())
+			return err
 		}
 		linkRaised = true
+		return nil
 	}
-	return release, nil
+	return activate, release, nil
 }
