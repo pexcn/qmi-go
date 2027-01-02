@@ -599,10 +599,10 @@ type RuntimeSettings struct {
 	IPv6DelegatedPrefix    net.IP
 	IPv6DelegatedPrefixLen int
 	MTU                    int
-	// PCSCFUsingPCO reports whether the network signalled P-CSCF discovery via PCO.
-	// PCSCFUsingPCO 表示网络是否通过 PCO 信令 P-CSCF 发现。
+	// PCSCFUsingPCO reports whether this data session requested a P-CSCF address via PCO.
+	// PCSCFUsingPCO 表示该会话是否通过 PCO 请求 P-CSCF 地址。
 	PCSCFUsingPCO bool
-	// HasPCSCFUsingPCO distinguishes an explicit "no PCO delivery" report from
+	// HasPCSCFUsingPCO distinguishes an explicit "not requested" report from
 	// a modem that never sent TLV 0x22 at all.
 	HasPCSCFUsingPCO bool
 	// PCSCFv4 holds the IPv4 P-CSCF addresses delivered by the network.
@@ -928,12 +928,14 @@ func parseProfileList(tlvs []TLV) []ProfileInfo {
 // APN string (every profile on a carrier commonly shares the same "ims"
 // APN name; only the IMCN flag actually distinguishes them).
 type ProfileSettings struct {
-	Name        string
-	APN         string
-	PDPType     uint8
-	HasPDPType  bool
-	IMCNFlag    bool
-	HasIMCNFlag bool
+	Name             string
+	APN              string
+	PDPType          uint8
+	HasPDPType       bool
+	IMCNFlag         bool
+	HasIMCNFlag      bool
+	PCSCFUsingPCO    bool
+	HasPCSCFUsingPCO bool
 }
 
 // GetProfileSettings retrieves settings for a specific profile / GetProfileSettings 获取特定 Profile 的设置
@@ -977,6 +979,12 @@ func parseProfileSettings(tlvs []TLV) ProfileSettings {
 	if tlv := FindTLV(tlvs, 0x14); tlv != nil {
 		ps.APN = string(tlv.Value)
 	}
+	// WDS profile TLV 0x1F configures the P-CSCF request. Get Current Settings
+	// reports the session's request flag at 0x22.
+	if tlv := FindTLV(tlvs, 0x1F); tlv != nil && len(tlv.Value) >= 1 {
+		ps.PCSCFUsingPCO = tlv.Value[0] != 0
+		ps.HasPCSCFUsingPCO = true
+	}
 	if tlv := FindTLV(tlvs, 0x22); tlv != nil && len(tlv.Value) >= 1 {
 		ps.IMCNFlag = tlv.Value[0] != 0
 		ps.HasIMCNFlag = true
@@ -1014,6 +1022,47 @@ func (s *WDSService) DiscoverIMSProfileIndex(ctx context.Context, profileType ui
 		return s.GetProfileSettings(ctx, p.Type, p.Index)
 	}, apnHint)
 	return index, found, nil
+}
+
+// DiscoverIMSProfilesWithPCO finds 3GPP profiles matching apn that request
+// P-CSCF via PCO. A zero index means there is no match for that IP family.
+func (s *WDSService) DiscoverIMSProfilesWithPCO(ctx context.Context, apn string) (ipv4, ipv6 uint8, err error) {
+	profiles, err := s.GetProfileList(ctx, WDSProfileType3GPP)
+	if err != nil {
+		return 0, 0, err
+	}
+	ipv4, ipv6 = pickIMSProfilesWithPCO(profiles, func(p ProfileInfo) (ProfileSettings, error) {
+		return s.GetProfileSettings(ctx, p.Type, p.Index)
+	}, apn)
+	return ipv4, ipv6, ctx.Err()
+}
+
+func pickIMSProfilesWithPCO(profiles []ProfileInfo, settingsFor func(ProfileInfo) (ProfileSettings, error), apn string) (ipv4, ipv6 uint8) {
+	apn = strings.TrimSpace(apn)
+	if apn == "" {
+		return 0, 0
+	}
+	for _, profile := range profiles {
+		if profile.Type != WDSProfileType3GPP || profile.Index == 0 {
+			continue
+		}
+		settings, err := settingsFor(profile)
+		if err != nil || !settings.HasPCSCFUsingPCO || !settings.PCSCFUsingPCO ||
+			!strings.EqualFold(strings.TrimSpace(settings.APN), apn) {
+			continue
+		}
+		dualStack := !settings.HasPDPType || settings.PDPType == WDSPDPTypeIPv4OrIPv6
+		if ipv4 == 0 && (dualStack || settings.PDPType == WDSPDPTypeIPv4) {
+			ipv4 = profile.Index
+		}
+		if ipv6 == 0 && (dualStack || settings.PDPType == WDSPDPTypeIPv6) {
+			ipv6 = profile.Index
+		}
+		if ipv4 != 0 && ipv6 != 0 {
+			break
+		}
+	}
+	return ipv4, ipv6
 }
 
 // pickIMSProfileIndex applies DiscoverIMSProfileIndex's selection rule

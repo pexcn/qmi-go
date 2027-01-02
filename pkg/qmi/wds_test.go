@@ -263,6 +263,7 @@ func TestParseProfileSettingsExtractsIMCNFlagAndOtherFields(t *testing.T) {
 		{Type: 0x10, Value: []byte("ims")},
 		{Type: 0x11, Value: []byte{WDSPDPTypeIPv6}},
 		{Type: 0x14, Value: []byte("ims")},
+		{Type: 0x1F, Value: []byte{0x01}},
 		{Type: 0x22, Value: []byte{0x01}},
 	}
 	ps := parseProfileSettings(tlvs)
@@ -275,17 +276,57 @@ func TestParseProfileSettingsExtractsIMCNFlagAndOtherFields(t *testing.T) {
 	if !ps.HasIMCNFlag || !ps.IMCNFlag {
 		t.Fatalf("expected IMCN flag set to true: %+v", ps)
 	}
+	if !ps.HasPCSCFUsingPCO || !ps.PCSCFUsingPCO {
+		t.Fatalf("expected the profile to request P-CSCF via PCO: %+v", ps)
+	}
 }
 
-func TestParseProfileSettingsIMCNFlagFalseAndAbsent(t *testing.T) {
-	falseFlag := parseProfileSettings([]TLV{successResultTLV(), {Type: 0x22, Value: []byte{0x00}}})
+func TestParseProfileSettingsFlagsFalseAndAbsent(t *testing.T) {
+	falseFlag := parseProfileSettings([]TLV{
+		successResultTLV(), {Type: 0x1F, Value: []byte{0x00}}, {Type: 0x22, Value: []byte{0x00}},
+	})
 	if !falseFlag.HasIMCNFlag || falseFlag.IMCNFlag {
 		t.Fatalf("expected IMCN flag present and false: %+v", falseFlag)
 	}
+	if !falseFlag.HasPCSCFUsingPCO || falseFlag.PCSCFUsingPCO {
+		t.Fatalf("expected PCO flag present and false: %+v", falseFlag)
+	}
 
 	absent := parseProfileSettings([]TLV{successResultTLV()})
-	if absent.HasIMCNFlag {
-		t.Fatalf("expected IMCN flag absent: %+v", absent)
+	if absent.HasIMCNFlag || absent.HasPCSCFUsingPCO {
+		t.Fatalf("expected both flags to be absent: %+v", absent)
+	}
+}
+
+func TestPickIMSProfilesWithPCOMatchesAPNAndIPFamily(t *testing.T) {
+	profiles := []ProfileInfo{
+		{Type: WDSProfileType3GPP, Index: 0},
+		{Type: WDSProfileType3GPP2, Index: 1},
+		{Type: WDSProfileType3GPP, Index: 2},
+		{Type: WDSProfileType3GPP, Index: 3},
+		{Type: WDSProfileType3GPP, Index: 4},
+		{Type: WDSProfileType3GPP, Index: 5},
+		{Type: WDSProfileType3GPP, Index: 6},
+		{Type: WDSProfileType3GPP, Index: 7},
+	}
+	settings := map[uint8][]TLV{
+		2: {{Type: 0x14, Value: []byte("sos")}, {Type: 0x1F, Value: []byte{1}}, {Type: 0x22, Value: []byte{1}}},
+		3: {{Type: 0x14, Value: []byte("ims")}, {Type: 0x22, Value: []byte{1}}},
+		4: {{Type: 0x14, Value: []byte("ims")}, {Type: 0x1F, Value: []byte{0}}},
+		5: {{Type: 0x14, Value: []byte(" IMS ")}, {Type: 0x1F, Value: []byte{1}}, {Type: 0x11, Value: []byte{WDSPDPTypeIPv4}}},
+		7: {{Type: 0x14, Value: []byte("ims")}, {Type: 0x1F, Value: []byte{1}}, {Type: 0x11, Value: []byte{WDSPDPTypeIPv4OrIPv6}}},
+	}
+	ipv4, ipv6 := pickIMSProfilesWithPCO(profiles, func(p ProfileInfo) (ProfileSettings, error) {
+		if p.Index < 2 {
+			t.Fatalf("queried an invalid or non-3GPP profile: %+v", p)
+		}
+		if p.Index == 6 {
+			return ProfileSettings{}, errors.New("profile unavailable")
+		}
+		return parseProfileSettings(settings[p.Index]), nil
+	}, "ims")
+	if ipv4 != 5 || ipv6 != 7 {
+		t.Fatalf("IPv4=%d IPv6=%d, want 5 and 7", ipv4, ipv6)
 	}
 }
 

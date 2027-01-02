@@ -1073,6 +1073,24 @@ func (m *Manager) WDSDiscoverIMSProfileIndex(ctx context.Context, apnHint string
 	return wds.DiscoverIMSProfileIndex(ctx, qmi.WDSProfileType3GPP, apnHint)
 }
 
+// WDSDiscoverIMSProfilesWithPCO returns IMS profile indices for IPv4 and IPv6.
+// Each selected profile matches the APN and requests P-CSCF via PCO.
+func (m *Manager) WDSDiscoverIMSProfilesWithPCO(ctx context.Context, apn string) (ipv4, ipv6 uint8, err error) {
+	m.mu.RLock()
+	client, ready := m.client, m.coreReady && m.state != StateStopping
+	m.mu.RUnlock()
+	if client == nil || !ready {
+		return 0, 0, ErrServiceNotReady("WDS")
+	}
+	// The default WDS client may be unallocated when ordinary data is off.
+	wds, err := qmi.NewWDSServiceWithContext(ctx, client)
+	if err != nil {
+		return 0, 0, fmt.Errorf("allocate WDS for IMS profile discovery: %w", err)
+	}
+	ipv4, ipv6, err = wds.DiscoverIMSProfilesWithPCO(ctx, apn)
+	return ipv4, ipv6, errors.Join(err, wds.Close())
+}
+
 // IMSABind 显式绑定 IMSA 到指定 subscription/binding
 func (m *Manager) IMSABind(ctx context.Context, binding uint32) error {
 	return m.withIMSARecovery("IMSABind", func(imsa *qmi.IMSAService) error {
