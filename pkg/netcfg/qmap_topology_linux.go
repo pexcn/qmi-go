@@ -48,9 +48,16 @@ func discoverQMAPTopologyAt(root, configuredMaster string) (QMAPTopology, error)
 	masters := make([]string, 0, 1)
 	for _, entry := range entries {
 		name := entry.Name()
-		if name != configuredMaster && hasQMAPControlTriad(root, name) {
-			masters = append(masters, name)
+		if name == configuredMaster || !hasQMAPControlTriad(root, name) {
+			continue
 		}
+		if muxBelongsToMaster(root, configuredMaster, name) {
+			return QMAPTopology{
+				MasterInterface: name,
+				MuxInterfaces:   muxesBelongingTo(root, entries, name),
+			}, nil
+		}
+		masters = append(masters, name)
 	}
 	switch len(masters) {
 	case 0:

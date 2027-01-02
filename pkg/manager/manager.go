@@ -733,6 +733,11 @@ func (m *Manager) ResetExistingDataConnection(ctx context.Context) (bool, error)
 		ctx = context.Background()
 	}
 
+	m.dataOpMu.Lock()
+	defer m.dataOpMu.Unlock()
+	if m.HasNativePDN() {
+		return false, ErrNativePDNInUse
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
@@ -3776,6 +3781,12 @@ func (m *Manager) doConnect() error {
 }
 
 func (m *Manager) doConnectLocked() error {
+	if m.HasNativePDN() {
+		m.mu.Lock()
+		m.desiredConnection = false
+		m.mu.Unlock()
+		return ErrNativePDNInUse
+	}
 
 	m.mu.Lock()
 	if !m.desiredConnection {
@@ -4154,9 +4165,12 @@ func (m *Manager) flushDefaultDataAddresses() {
 }
 
 // teardownDefaultDataInterface clears only the default connection's netdev.
-// Under QMAP the published default interface is a mux, while Native publishes
-// the physical interface and has no sibling PDN to protect.
+// Under QMAP the published default interface is a mux. An exclusive native
+// PDN owns the physical interface until its own teardown completes.
 func (m *Manager) teardownDefaultDataInterface() {
+	if m.HasNativePDN() {
+		return
+	}
 	target := m.defaultDataInterface()
 	ops := m.resolvedNetcfgOps()
 	if err := ops.flushAddresses(target); err != nil {

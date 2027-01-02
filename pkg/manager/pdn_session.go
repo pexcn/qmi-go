@@ -68,6 +68,7 @@ type pdnOps struct {
 	settings         func(context.Context, *qmi.WDSService, uint8) (*qmi.RuntimeSettings, error)
 	discoverEndpoint func(string) (uint32, error)
 	prepareUserspace func(string) error
+	claimNativeLink  func(string) (func() error, error)
 	bringUp          func(string) error
 	flushRoutes      func(string) error
 	flushAddresses   func(string) error
@@ -99,6 +100,7 @@ func defaultPDNOps() pdnOps {
 		},
 		discoverEndpoint: netcfg.DiscoverDataEndpointInterface,
 		prepareUserspace: netcfg.PrepareUserspaceOnly,
+		claimNativeLink:  netcfg.ClaimUserspaceLink,
 		bringUp:          netcfg.BringUp,
 		flushRoutes:      netcfg.FlushRoutes,
 		flushAddresses:   netcfg.FlushAddresses,
@@ -140,6 +142,9 @@ func (m *Manager) resolvedPDNOps() pdnOps {
 	if ops.prepareUserspace == nil {
 		ops.prepareUserspace = defaults.prepareUserspace
 	}
+	if ops.claimNativeLink == nil {
+		ops.claimNativeLink = defaults.claimNativeLink
+	}
 	if ops.bringUp == nil {
 		ops.bringUp = defaults.bringUp
 	}
@@ -162,12 +167,13 @@ func (m *Manager) resolvedPDNOps() pdnOps {
 }
 
 type managedPDNSession struct {
-	manager   *Manager
-	snapshot  PDNSnapshot
-	master    string
-	muxID     uint8
-	wds       *qmi.WDSService
-	closeOnce sync.Once
+	manager           *Manager
+	snapshot          PDNSnapshot
+	master            string
+	muxID             uint8
+	wds               *qmi.WDSService
+	releaseNativeLink func() error
+	closeOnce         sync.Once
 	// closeDone 在 OpenPDN 构造 session 时一并建好（session 只在那一处产生），
 	// 所有 Close 调用方都等它关闭后再读 closeErr。
 	closeDone chan struct{}
@@ -190,6 +196,9 @@ func (m *Manager) OpenPDN(ctx context.Context, req PDNRequest) (PDNSession, erro
 	m.mu.RUnlock()
 	if stopping {
 		return nil, ErrManagerStopping
+	}
+	if m.dataPlane.nativeSession != nil {
+		return nil, ErrNativePDNInUse
 	}
 
 	topology := m.dataPlane.snapshot
@@ -316,7 +325,9 @@ func (s *managedPDNSession) Close(ctx context.Context) error {
 
 		m.dataPlane.mu.Lock()
 		current := m.dataPlane.sessions[s.snapshot.ID]
-		owned := current == s && m.dataPlane.snapshot.Generation == s.snapshot.Generation
+		native := s.releaseNativeLink != nil
+		owned := current == s && ((!native && m.dataPlane.snapshot.Generation == s.snapshot.Generation) ||
+			(native && m.dataPlane.nativeSession == s))
 		m.dataPlane.mu.Unlock()
 
 		ops := m.resolvedPDNOps()
@@ -324,7 +335,7 @@ func (s *managedPDNSession) Close(ctx context.Context) error {
 		if s.snapshot.Handle != 0 {
 			cleanupErrs = append(cleanupErrs, ops.stop(ctx, s.wds, s.snapshot.Handle))
 		}
-		if owned {
+		if owned && !native {
 			cleanupErrs = append(cleanupErrs,
 				ops.flushRoutes(s.snapshot.InterfaceName),
 				ops.flushAddresses(s.snapshot.InterfaceName),
@@ -334,9 +345,12 @@ func (s *managedPDNSession) Close(ctx context.Context) error {
 		if s.wds != nil {
 			cleanupErrs = append(cleanupErrs, ops.releaseWDS(s.wds))
 		}
-		if owned {
+		switch {
+		case owned && native:
+			cleanupErrs = append(cleanupErrs, s.releaseNativeLink())
+		case owned:
 			cleanupErrs = append(cleanupErrs, ops.deleteMux(s.master, s.muxID))
-		} else {
+		default:
 			cleanupErrs = append(cleanupErrs, ErrStalePDNSession)
 		}
 		s.closeErr = errors.Join(cleanupErrs...)
@@ -344,6 +358,9 @@ func (s *managedPDNSession) Close(ctx context.Context) error {
 		m.dataPlane.mu.Lock()
 		if m.dataPlane.sessions[s.snapshot.ID] == s {
 			delete(m.dataPlane.sessions, s.snapshot.ID)
+		}
+		if m.dataPlane.nativeSession == s {
+			m.dataPlane.nativeSession = nil
 		}
 		m.dataPlane.mu.Unlock()
 		close(s.closeDone)

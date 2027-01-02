@@ -12,6 +12,7 @@ import (
 )
 
 var ipv6InterfaceSysctlRoot = "/proc/sys/net/ipv6/conf"
+var userspaceIPv6Settings = [...]string{"accept_ra", "accept_ra_defrtr", "autoconf"}
 
 // PrepareUserspaceOnly keeps the kernel from claiming an interface whose IP
 // layer is owned by a userspace netstack.
@@ -42,7 +43,7 @@ func validateUserspaceInterfaceName(ifname string) (string, error) {
 
 func disableIPv6AutoconfigurationAt(root, ifname string) error {
 	var result error
-	for _, setting := range []string{"accept_ra", "accept_ra_defrtr", "autoconf"} {
+	for _, setting := range userspaceIPv6Settings {
 		path := filepath.Join(root, ifname, setting)
 		f, err := os.OpenFile(path, os.O_WRONLY|os.O_TRUNC, 0)
 		if err != nil {
