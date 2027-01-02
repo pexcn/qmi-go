@@ -1025,7 +1025,8 @@ func (s *WDSService) DiscoverIMSProfileIndex(ctx context.Context, profileType ui
 }
 
 // DiscoverIMSProfilesWithPCO finds 3GPP profiles matching apn that request
-// P-CSCF via PCO. A zero index means there is no match for that IP family.
+// P-CSCF via PCO. It prefers profiles marked for IMS then those with confirmed
+// IP family support. A zero index means there is no match for that IP family.
 func (s *WDSService) DiscoverIMSProfilesWithPCO(ctx context.Context, apn string) (ipv4, ipv6 uint8, err error) {
 	profiles, err := s.GetProfileList(ctx, WDSProfileType3GPP)
 	if err != nil {
@@ -1037,11 +1038,28 @@ func (s *WDSService) DiscoverIMSProfilesWithPCO(ctx context.Context, apn string)
 	return ipv4, ipv6, ctx.Err()
 }
 
-func pickIMSProfilesWithPCO(profiles []ProfileInfo, settingsFor func(ProfileInfo) (ProfileSettings, error), apn string) (ipv4, ipv6 uint8) {
+type imsProfileCandidate struct {
+	index      uint8
+	dedicated  bool
+	hasPDPType bool
+}
+
+func (candidate imsProfileCandidate) preferredTo(current imsProfileCandidate) bool {
+	if current.index == 0 {
+		return true
+	}
+	if candidate.dedicated != current.dedicated {
+		return candidate.dedicated
+	}
+	return candidate.hasPDPType && !current.hasPDPType
+}
+
+func pickIMSProfilesWithPCO(profiles []ProfileInfo, settingsFor func(ProfileInfo) (ProfileSettings, error), apn string) (uint8, uint8) {
 	apn = strings.TrimSpace(apn)
 	if apn == "" {
 		return 0, 0
 	}
+	var ipv4, ipv6 imsProfileCandidate
 	for _, profile := range profiles {
 		if profile.Type != WDSProfileType3GPP || profile.Index == 0 {
 			continue
@@ -1051,18 +1069,23 @@ func pickIMSProfilesWithPCO(profiles []ProfileInfo, settingsFor func(ProfileInfo
 			!strings.EqualFold(strings.TrimSpace(settings.APN), apn) {
 			continue
 		}
-		dualStack := !settings.HasPDPType || settings.PDPType == WDSPDPTypeIPv4OrIPv6
-		if ipv4 == 0 && (dualStack || settings.PDPType == WDSPDPTypeIPv4) {
-			ipv4 = profile.Index
+		candidate := imsProfileCandidate{
+			index:      profile.Index,
+			dedicated:  settings.HasIMCNFlag && settings.IMCNFlag,
+			hasPDPType: settings.HasPDPType,
 		}
-		if ipv6 == 0 && (dualStack || settings.PDPType == WDSPDPTypeIPv6) {
-			ipv6 = profile.Index
+		canTryEitherFamily := !settings.HasPDPType || settings.PDPType == WDSPDPTypeIPv4OrIPv6
+		if (canTryEitherFamily || settings.PDPType == WDSPDPTypeIPv4) && candidate.preferredTo(ipv4) {
+			ipv4 = candidate
 		}
-		if ipv4 != 0 && ipv6 != 0 {
+		if (canTryEitherFamily || settings.PDPType == WDSPDPTypeIPv6) && candidate.preferredTo(ipv6) {
+			ipv6 = candidate
+		}
+		if ipv4.dedicated && ipv4.hasPDPType && ipv6.dedicated && ipv6.hasPDPType {
 			break
 		}
 	}
-	return ipv4, ipv6
+	return ipv4.index, ipv6.index
 }
 
 // pickIMSProfileIndex applies DiscoverIMSProfileIndex's selection rule

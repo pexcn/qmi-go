@@ -330,6 +330,41 @@ func TestPickIMSProfilesWithPCOMatchesAPNAndIPFamily(t *testing.T) {
 	}
 }
 
+func TestPickIMSProfilesWithPCOPrefersDedicatedAndConfirmedIPFamilies(t *testing.T) {
+	common := ProfileSettings{APN: "ims", HasPCSCFUsingPCO: true, PCSCFUsingPCO: true}
+	generic, unknown, ipv4, ipv6, ppp := common, common, common, common, common
+	generic.HasPDPType, generic.PDPType = true, WDSPDPTypeIPv4OrIPv6
+	unknown.HasIMCNFlag, unknown.IMCNFlag = true, true
+	ipv4.HasIMCNFlag, ipv4.IMCNFlag, ipv4.HasPDPType, ipv4.PDPType = true, true, true, WDSPDPTypeIPv4
+	ipv6.HasIMCNFlag, ipv6.IMCNFlag, ipv6.HasPDPType, ipv6.PDPType = true, true, true, WDSPDPTypeIPv6
+	ppp.HasIMCNFlag, ppp.IMCNFlag, ppp.HasPDPType, ppp.PDPType = true, true, true, WDSPDPTypePPP
+
+	for _, tt := range []struct {
+		name     string
+		settings []ProfileSettings
+		wantV4   uint8
+		wantV6   uint8
+	}{
+		{"dedicated profiles take priority", []ProfileSettings{generic, ppp, unknown, ipv6, ipv4}, 5, 4},
+		{"dedicated profile with unknown PDP type is still eligible", []ProfileSettings{generic, ipv6, unknown}, 3, 2},
+		{"unknown PDP type remains a fallback", []ProfileSettings{common, ipv4}, 2, 1},
+		{"confirmed IP family wins when both profiles lack the IMCN flag", []ProfileSettings{common, generic}, 2, 2},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			profiles := make([]ProfileInfo, len(tt.settings))
+			for i := range profiles {
+				profiles[i] = ProfileInfo{Type: WDSProfileType3GPP, Index: uint8(i + 1)}
+			}
+			gotV4, gotV6 := pickIMSProfilesWithPCO(profiles, func(p ProfileInfo) (ProfileSettings, error) {
+				return tt.settings[p.Index-1], nil
+			}, "ims")
+			if gotV4 != tt.wantV4 || gotV6 != tt.wantV6 {
+				t.Fatalf("IPv4=%d IPv6=%d, want %d and %d", gotV4, gotV6, tt.wantV4, tt.wantV6)
+			}
+		})
+	}
+}
+
 func TestParseCreateProfileResponse(t *testing.T) {
 	resp := &Packet{
 		TLVs: []TLV{
