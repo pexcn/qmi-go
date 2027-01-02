@@ -13,8 +13,11 @@ import (
 
 func TestPDNLinkCapabilitiesUseOnlyTheConfiguredLink(t *testing.T) {
 	root := t.TempDir()
+	// usb0 provides the mux controls and handles raw-IP in its driver.
+	writeQMAPTopologyFile(t, root, "usb0/qmi/add_mux", "")
+	writeQMAPTopologyFile(t, root, "usb0/qmi/del_mux", "")
 	for _, attribute := range []string{"raw_ip", "add_mux", "del_mux"} {
-		writeQMAPTopologyFile(t, root, "usb0/qmi/"+attribute, "")
+		writeQMAPTopologyFile(t, root, "usb1/qmi/"+attribute, "")
 	}
 	rawType := strconv.Itoa(unix.ARPHRD_RAWIP)
 	writeQMAPTopologyFile(t, root, "wwan0/type", rawType)
@@ -38,6 +41,12 @@ func TestPDNLinkCapabilitiesUseOnlyTheConfiguredLink(t *testing.T) {
 		qmap, native, err := pdnLinkCapabilitiesAt(root, tc.iface)
 		if err != nil || qmap != tc.qmap || native != tc.native {
 			t.Errorf("%s: QMAP=%t, native=%t, err=%v", tc.iface, qmap, native, err)
+		}
+	}
+	for _, iface := range []string{"usb0", "wwan1"} {
+		topology, err := discoverQMAPTopologyAt(root, iface)
+		if err != nil || topology.MasterInterface != "usb0" {
+			t.Errorf("%s: topology=%+v, err=%v; want usb0 despite unrelated usb1", iface, topology, err)
 		}
 	}
 	if _, _, err := pdnLinkCapabilitiesAt(root, "missing"); !errors.Is(err, os.ErrNotExist) {

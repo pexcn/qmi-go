@@ -3,6 +3,7 @@
 package netcfg
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -32,7 +33,11 @@ func discoverQMAPTopologyAt(root, configuredMaster string) (QMAPTopology, error)
 	// QMAP (not just VoLTE devices), that is not an edge case. Each device's
 	// own configured name resolves its own master directly here, without
 	// ever having to tell it apart from another device's master/mux set.
-	if hasQMAPControlTriad(root, configuredMaster) {
+	configuredCanAddMux, err := canAddQMAPMux(root, configuredMaster)
+	if err != nil {
+		return QMAPTopology{}, err
+	}
+	if configuredCanAddMux {
 		return QMAPTopology{
 			MasterInterface: configuredMaster,
 			MuxInterfaces:   muxesBelongingTo(root, entries, configuredMaster),
@@ -48,16 +53,24 @@ func discoverQMAPTopologyAt(root, configuredMaster string) (QMAPTopology, error)
 	masters := make([]string, 0, 1)
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == configuredMaster || !hasQMAPControlTriad(root, name) {
+		if name == configuredMaster {
 			continue
 		}
 		if muxBelongsToMaster(root, configuredMaster, name) {
-			return QMAPTopology{
-				MasterInterface: name,
-				MuxInterfaces:   muxesBelongingTo(root, entries, name),
-			}, nil
+			canAdd, err := canAddQMAPMux(root, name)
+			if err != nil {
+				return QMAPTopology{}, err
+			}
+			if canAdd {
+				return QMAPTopology{
+					MasterInterface: name,
+					MuxInterfaces:   muxesBelongingTo(root, entries, name),
+				}, nil
+			}
 		}
-		masters = append(masters, name)
+		if hasQMAPControlTriad(root, name) {
+			masters = append(masters, name)
+		}
 	}
 	switch len(masters) {
 	case 0:
@@ -98,6 +111,14 @@ func muxesBelongingTo(root string, entries []os.DirEntry, master string) map[uin
 func muxBelongsToMaster(root, muxIface, master string) bool {
 	_, err := os.Stat(filepath.Join(root, muxIface, "lower_"+master))
 	return err == nil
+}
+
+func canAddQMAPMux(root, ifname string) (bool, error) {
+	_, err := os.Stat(filepath.Join(root, ifname, "qmi", "add_mux"))
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func hasQMAPControlTriad(root, ifname string) bool {

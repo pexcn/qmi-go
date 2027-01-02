@@ -30,8 +30,8 @@ func pdnLinkCapabilitiesAt(root, ifname string) (qmap, nativeRawIP bool, err err
 	if err != nil {
 		return false, false, err
 	}
-	if hasQMAPControlTriad(root, ifname) {
-		return true, false, nil
+	if canAdd, err := canAddQMAPMux(root, ifname); canAdd || err != nil {
+		return canAdd, false, err
 	}
 	hasLowerLink := false
 	for _, entry := range entries {
@@ -40,8 +40,8 @@ func pdnLinkCapabilitiesAt(root, ifname string) (qmap, nativeRawIP bool, err err
 			continue
 		}
 		hasLowerLink = true
-		if lower != "" && hasQMAPControlTriad(root, lower) {
-			return true, false, nil
+		if canAdd, err := canAddQMAPMux(root, lower); canAdd || err != nil {
+			return canAdd, false, err
 		}
 	}
 	if _, mux := readQMAPMuxID(root, ifname); mux || hasLowerLink {

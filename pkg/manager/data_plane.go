@@ -275,30 +275,39 @@ func (m *Manager) convergeNativeLocked(ctx context.Context, master string) (Data
 // convergeQMAPLocked brings the device to QMAP framing with the declared
 // default mux established. Callers must hold m.dataPlane.mu.
 func (m *Manager) convergeQMAPLocked(ctx context.Context, spec DataPlaneSpec, originalMaster string) (DataPlaneSnapshot, error) {
+	if err := m.ensureModemDataFormat(ctx, dataFormatTargetForMux(spec.DefaultMuxID)); err != nil {
+		return DataPlaneSnapshot{}, fmt.Errorf("qmi manager: ensure modem data format: %w", err)
+	}
+
 	master := m.dataPlane.masterInterface
-	var defaultIface string
 	if master == "" {
 		topology, err := m.resolvedDataPlaneOps().discoverQMAPTopology(originalMaster)
 		if err != nil {
 			return DataPlaneSnapshot{}, fmt.Errorf("qmi manager: discover QMAP topology: %w", err)
 		}
 		master = topology.MasterInterface
-		defaultIface = topology.MuxInterfaces[spec.DefaultMuxID]
+		if defaultIface := topology.MuxInterfaces[spec.DefaultMuxID]; defaultIface != "" {
+			m.dataPlane.masterInterface = master
+			m.mu.Lock()
+			m.masterIface = master
+			m.muxIface = defaultIface
+			m.mu.Unlock()
+			return DataPlaneSnapshot{
+				Generation:       m.dataPlane.snapshot.Generation + 1,
+				Mode:             DataPlaneModeQMAP,
+				DefaultInterface: defaultIface,
+				DefaultMuxID:     spec.DefaultMuxID,
+			}, nil
+		}
 	}
 
-	if err := m.ensureModemDataFormat(ctx, dataFormatTargetForMux(spec.DefaultMuxID)); err != nil {
-		return DataPlaneSnapshot{}, fmt.Errorf("qmi manager: ensure modem data format: %w", err)
+	ops := m.resolvedDataPlaneOps()
+	if err := ops.enableRawIP(master); err != nil {
+		m.log.WithError(err).Warn("开启 Raw IP 模式失败")
 	}
-	if defaultIface == "" {
-		ops := m.resolvedDataPlaneOps()
-		if err := ops.enableRawIP(master); err != nil {
-			m.log.WithError(err).Warn("开启 Raw IP 模式失败")
-		}
-		var err error
-		defaultIface, err = ops.addQMAPMux(master, spec.DefaultMuxID)
-		if err != nil {
-			return DataPlaneSnapshot{}, fmt.Errorf("qmi manager: create default data mux: %w", err)
-		}
+	defaultIface, err := ops.addQMAPMux(master, spec.DefaultMuxID)
+	if err != nil {
+		return DataPlaneSnapshot{}, fmt.Errorf("qmi manager: create default data mux: %w", err)
 	}
 	m.dataPlane.masterInterface = master
 	m.mu.Lock()
